@@ -32,7 +32,9 @@ def remove_pentagon_artifacts(field_3d, edge_index, num_nodes=40962, passes=2):
     deg = np.bincount(dst, minlength=num_nodes)
     pent_idx = np.where(deg == 5)[0]  # Exactly 12 pentagon nodes
 
-    field_clean = field_3d.copy() if isinstance(field_3d, np.ndarray) else field_3d.clone()
+    field_clean = (
+        field_3d.copy() if isinstance(field_3d, np.ndarray) else field_3d.clone()
+    )
 
     for _ in range(passes):
         for p_node in pent_idx:
@@ -58,7 +60,9 @@ def remove_pentagon_artifacts(field_3d, edge_index, num_nodes=40962, passes=2):
                     if isinstance(field_clean, np.ndarray):
                         field_clean[:, n1] = np.mean(field_clean[:, sub_nbrs], axis=-1)
                     else:
-                        field_clean[:, n1] = torch.mean(field_clean[:, sub_nbrs], dim=-1)
+                        field_clean[:, n1] = torch.mean(
+                            field_clean[:, sub_nbrs], dim=-1
+                        )
 
             # Smooth center pentagon node
             if isinstance(field_clean, np.ndarray):
@@ -67,6 +71,7 @@ def remove_pentagon_artifacts(field_3d, edge_index, num_nodes=40962, passes=2):
                 field_clean[:, p_node] = torch.mean(field_clean[:, nbrs1], dim=-1)
 
     return field_clean
+
 
 def remove_pentagon_artifacts_1hop(field_3d, edge_index, num_nodes=40962):
     """
@@ -79,7 +84,9 @@ def remove_pentagon_artifacts_1hop(field_3d, edge_index, num_nodes=40962):
     deg = np.bincount(dst, minlength=num_nodes)
     pent_idx = np.where(deg == 5)[0]  # Exactly 12 nodes
 
-    field_clean = field_3d.copy() if isinstance(field_3d, np.ndarray) else field_3d.clone()
+    field_clean = (
+        field_3d.copy() if isinstance(field_3d, np.ndarray) else field_3d.clone()
+    )
 
     for p_node in pent_idx:
         neighbors = src[dst == p_node]
@@ -105,13 +112,18 @@ def load_logstate_file(filepath):
 
     with nc.Dataset(filepath, "r") as ds:
         var_spec = [
-            ["ln_t_icosahedral", "log_T", "ln_T", "T"],          # Ch 0: ln(T) ~ [5.10, 5.85]
-            ["u_icosahedral", "u", "U"],                         # Ch 1: u
-            ["v_icosahedral", "v", "V"],                         # Ch 2: v
-            ["w_icosahedral", "w", "W"],                         # Ch 3: w
-            ["q_icosahedral", "q", "Q"],                         # Ch 4: q
-            ["ln_rho_icosahedral", "log_rho", "ln_rho", "rho"], # Ch 5: ln(rho)
-            ["ln_p_icosahedral", "log_P", "ln_P", "P"]          # Ch 6: ln(P_Pa) ~ [4.60, 11.60]
+            ["ln_t_icosahedral", "log_T", "ln_T", "T"],  # Ch 0: ln(T) ~ [5.10, 5.85]
+            ["u_icosahedral", "u", "U"],  # Ch 1: u
+            ["v_icosahedral", "v", "V"],  # Ch 2: v
+            ["w_icosahedral", "w", "W"],  # Ch 3: w
+            ["q_icosahedral", "q", "Q"],  # Ch 4: q
+            ["ln_rho_icosahedral", "log_rho", "ln_rho", "rho"],  # Ch 5: ln(rho)
+            [
+                "ln_p_icosahedral",
+                "log_P",
+                "ln_P",
+                "P",
+            ],  # Ch 6: ln(P_Pa) ~ [4.60, 11.60]
         ]
 
         data_list = []
@@ -142,8 +154,20 @@ def load_logstate_file(filepath):
         lons = ds.variables["longitude"][:] if "longitude" in ds.variables else None
 
         num_nodes = state.shape[-1]
-        h_topo = ds.variables["h_terrain"][:] if "h_terrain" in ds.variables else (ds.variables["h_terrain_icosahedral"][:] if "h_terrain_icosahedral" in ds.variables else np.zeros(num_nodes))
-        lsm = ds.variables["land_sea_mask"][:] if "land_sea_mask" in ds.variables else np.zeros(num_nodes)
+        h_topo = (
+            ds.variables["h_terrain"][:]
+            if "h_terrain" in ds.variables
+            else (
+                ds.variables["h_terrain_icosahedral"][:]
+                if "h_terrain_icosahedral" in ds.variables
+                else np.zeros(num_nodes)
+            )
+        )
+        lsm = (
+            ds.variables["land_sea_mask"][:]
+            if "land_sea_mask" in ds.variables
+            else np.zeros(num_nodes)
+        )
 
         lat_norm = (lats / 90.0) if lats is not None else np.zeros(num_nodes)
         lon_norm = (lons / 180.0) if lons is not None else np.zeros(num_nodes)
@@ -166,18 +190,28 @@ def save_forecast_netcdf(output_filepath, pred_tensor, edge_index, template_file
     pred_data[0] = remove_pentagon_artifacts(pred_data[0], edge_index)  # ln(T)
     pred_data[6] = remove_pentagon_artifacts(pred_data[6], edge_index)  # ln(P_Pa)
 
-    with nc.Dataset(template_filepath, "r") as src, nc.Dataset(output_filepath, "w", format="NETCDF4") as dst:
+    with (
+        nc.Dataset(template_filepath, "r") as src,
+        nc.Dataset(output_filepath, "w", format="NETCDF4") as dst,
+    ):
         # Clone Global Attributes
         dst.setncatts({k: src.getncattr(k) for k in src.ncattrs()})
 
         # Clone Dimensions
         for name, dimension in src.dimensions.items():
-            dst.createDimension(name, (len(dimension) if not dimension.isunlimited() else None))
+            dst.createDimension(
+                name, (len(dimension) if not dimension.isunlimited() else None)
+            )
 
         # Copy non-dynamic variables (coordinates, mesh topology, terrain, elevation)
         dynamic_fcst_keys = [
-            "ln_t_icosahedral", "ln_p_icosahedral", "ln_rho_icosahedral",
-            "u_icosahedral", "v_icosahedral", "w_icosahedral", "q_icosahedral"
+            "ln_t_icosahedral",
+            "ln_p_icosahedral",
+            "ln_rho_icosahedral",
+            "u_icosahedral",
+            "v_icosahedral",
+            "w_icosahedral",
+            "q_icosahedral",
         ]
 
         for var_name, var in src.variables.items():
@@ -188,20 +222,24 @@ def save_forecast_netcdf(output_filepath, pred_tensor, edge_index, template_file
 
         # Populate forecast dynamic fields with exact truth variable names and attributes
         field_payload = {
-            "ln_t_icosahedral": pred_data[0],   # ln(T) in Kelvin
-            "u_icosahedral": pred_data[1],      # u wind
-            "v_icosahedral": pred_data[2],      # v wind
-            "w_icosahedral": pred_data[3],      # w velocity
-            "q_icosahedral": pred_data[4],      # specific humidity
-            "ln_rho_icosahedral": pred_data[5], # ln(rho) in kg/m3
-            "ln_p_icosahedral": pred_data[6],   # ln(P) in Pa
+            "ln_t_icosahedral": pred_data[0],  # ln(T) in Kelvin
+            "u_icosahedral": pred_data[1],  # u wind
+            "v_icosahedral": pred_data[2],  # v wind
+            "w_icosahedral": pred_data[3],  # w velocity
+            "q_icosahedral": pred_data[4],  # specific humidity
+            "ln_rho_icosahedral": pred_data[5],  # ln(rho) in kg/m3
+            "ln_p_icosahedral": pred_data[6],  # ln(P) in Pa
         }
 
         for var_name, data_arr in field_payload.items():
             if var_name in src.variables:
                 template_var = src.variables[var_name]
-                out_var = dst.createVariable(var_name, template_var.datatype, template_var.dimensions)
-                out_var.setncatts({k: template_var.getncattr(k) for k in template_var.ncattrs()})
+                out_var = dst.createVariable(
+                    var_name, template_var.datatype, template_var.dimensions
+                )
+                out_var.setncatts(
+                    {k: template_var.getncattr(k) for k in template_var.ncattrs()}
+                )
             else:
                 out_var = dst.createVariable(var_name, "f4", ("level", "node"))
 
@@ -211,13 +249,51 @@ def save_forecast_netcdf(output_filepath, pred_tensor, edge_index, template_file
 
 
 def run_forecast():
-    parser = argparse.ArgumentParser(description="AIDA GNN Autoregressive Forecast Runner")
-    parser.add_argument("-e", "--edge_index", type=str, required=True, help="Path to graph edge_index .pt file")
-    parser.add_argument("-k", "--checkpoint", type=str, required=True, help="Path to model checkpoint .pt file")
-    parser.add_argument("-s", "--steps", type=int, default=20, help="Number of 6-hour forecast rollout steps")
-    parser.add_argument("-m", "--m06h_file", type=str, required=True, help="Path to -6h initial logstate NetCDF file")
-    parser.add_argument("-z", "--zero_file", type=str, required=True, help="Path to 0h initial logstate NetCDF file")
-    parser.add_argument("-o", "--output_template", type=str, required=True, help="Output template string, e.g. fcst.f{lead:03d}.nc")
+    parser = argparse.ArgumentParser(
+        description="AIDA GNN Autoregressive Forecast Runner"
+    )
+    parser.add_argument(
+        "-e",
+        "--edge_index",
+        type=str,
+        required=True,
+        help="Path to graph edge_index .pt file",
+    )
+    parser.add_argument(
+        "-k",
+        "--checkpoint",
+        type=str,
+        required=True,
+        help="Path to model checkpoint .pt file",
+    )
+    parser.add_argument(
+        "-s",
+        "--steps",
+        type=int,
+        default=20,
+        help="Number of 6-hour forecast rollout steps",
+    )
+    parser.add_argument(
+        "-m",
+        "--m06h_file",
+        type=str,
+        required=True,
+        help="Path to -6h initial logstate NetCDF file",
+    )
+    parser.add_argument(
+        "-z",
+        "--zero_file",
+        type=str,
+        required=True,
+        help="Path to 0h initial logstate NetCDF file",
+    )
+    parser.add_argument(
+        "-o",
+        "--output_template",
+        type=str,
+        required=True,
+        help="Output template string, e.g. fcst.f{lead:03d}.nc",
+    )
 
     args = parser.parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -247,7 +323,7 @@ def run_forecast():
         num_static_feats=4,
         hidden_dim=256,
         num_levels=32,
-        num_layers=num_layers
+        num_layers=num_layers,
     ).to(device)
 
     missing_keys, unexpected_keys = model.load_state_dict(state_dict, strict=False)
@@ -270,7 +346,9 @@ def run_forecast():
     curr_input = torch.cat([x_m6h, x_0h], dim=1)
 
     # 4. Autoregressive Rollout Loop
-    print(f"[FORECAST] Starting {args.steps}-step ({args.steps * 6} hours) Autoregressive Rollout...")
+    print(
+        f"[FORECAST] Starting {args.steps}-step ({args.steps * 6} hours) Autoregressive Rollout..."
+    )
 
     with torch.no_grad():
         for step in range(1, args.steps + 1):
@@ -282,15 +360,12 @@ def run_forecast():
                 curr_input,
                 edge_index,
                 edge_index_vert=edge_index_vert,
-                static_topo=static_topo
+                static_topo=static_topo,
             )
 
             # Save NetCDF prediction cloned directly from zero_file
             save_forecast_netcdf(
-                output_filepath,
-                pred_next,
-                edge_index,
-                template_filepath=args.zero_file
+                output_filepath, pred_next, edge_index, template_filepath=args.zero_file
             )
 
             # Shift state for next autoregressive step

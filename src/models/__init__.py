@@ -1,6 +1,10 @@
 # In models/__init__.py
 
-from .dataset import LogStateZarrDataset, LogState4DForecastDataset, SyntheticAIDAStateDataset
+from .dataset import (
+    LogStateZarrDataset,
+    LogState4DForecastDataset,
+    SyntheticAIDAStateDataset,
+)
 from .gnn import IcosahedralGNNSurrogate
 from .loss import AIDASurrogateLoss
 from .graph import generate_or_load_edge_index, generate_vertical_edge_index

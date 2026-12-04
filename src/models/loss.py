@@ -21,7 +21,9 @@ import torch.nn.functional as F
 import numpy as np
 
 
-def build_icosahedral_differential_operators(lat_deg: torch.Tensor, lon_deg: torch.Tensor, edge_index: torch.Tensor):
+def build_icosahedral_differential_operators(
+    lat_deg: torch.Tensor, lon_deg: torch.Tensor, edge_index: torch.Tensor
+):
     """Builds sparse CSR gradient operators (Gx, Gy) for icosahedral graph nodes with dual cell area scaling."""
     N = len(lat_deg)
     src_nodes, dst_nodes = edge_index[0].cpu().numpy(), edge_index[1].cpu().numpy()
@@ -61,7 +63,10 @@ def build_icosahedral_differential_operators(lat_deg: torch.Tensor, lon_deg: tor
 
 class M4MeshOperators(nn.Module):
     """Container holding precomputed sparse differential operators for the M4 icosahedral mesh."""
-    def __init__(self, Gx_sparse: torch.Tensor, Gy_sparse: torch.Tensor, lat_deg: torch.Tensor):
+
+    def __init__(
+        self, Gx_sparse: torch.Tensor, Gy_sparse: torch.Tensor, lat_deg: torch.Tensor
+    ):
         super().__init__()
         self.register_buffer("Gx_sparse", Gx_sparse)
         self.register_buffer("Gy_sparse", Gy_sparse)
@@ -74,6 +79,7 @@ class AIDASurrogateLoss(nn.Module):
     Integrates kinetic energy conservation, directional wind alignment, 3D horizontal momentum,
     non-hydrostatic vertical momentum, mass continuity, and pentagonal vertex smoothing.
     """
+
     def __init__(
         self,
         num_levels: int = 32,
@@ -90,7 +96,7 @@ class AIDASurrogateLoss(nn.Module):
         u_idx: int = 1,
         v_idx: int = 2,
         p_idx: int = 6,
-        **kwargs
+        **kwargs,
     ):
         super().__init__()
         self.num_levels = num_levels
@@ -124,7 +130,7 @@ class AIDASurrogateLoss(nn.Module):
         self,
         pred: torch.Tensor,
         edge_index: torch.Tensor,
-        graph_mesh_ops: M4MeshOperators
+        graph_mesh_ops: M4MeshOperators,
     ) -> torch.Tensor:
         """
         Computes localized spatial variance loss strictly at the 12 pentagonal grid vertices:
@@ -135,7 +141,9 @@ class AIDASurrogateLoss(nn.Module):
         # Detect the 12 pentagonal valency-5 vertices once and cache
         if self.pentagon_mask_cache is None or self.pentagon_mask_cache.shape[-1] != N:
             deg = torch.zeros(N, dtype=torch.float32, device=pred.device)
-            deg.index_add_(0, edge_index[0], torch.ones(edge_index.shape[1], device=pred.device))
+            deg.index_add_(
+                0, edge_index[0], torch.ones(edge_index.shape[1], device=pred.device)
+            )
             # Binary mask: 1.0 for degree == 5 nodes, 0.0 elsewhere
             self.pentagon_mask_cache = (deg == 5.0).float().view(1, 1, N)
 
@@ -150,11 +158,27 @@ class AIDASurrogateLoss(nn.Module):
         P_flat = P_pred.permute(2, 0, 1).reshape(N, B * L)
 
         # Compute 1-hop ring spatial gradients via Laplacian/Operator magnitude
-        grad_T_x = torch.sparse.mm(graph_mesh_ops.Gx_sparse, T_flat).reshape(N, B, L).permute(1, 2, 0)
-        grad_T_y = torch.sparse.mm(graph_mesh_ops.Gy_sparse, T_flat).reshape(N, B, L).permute(1, 2, 0)
+        grad_T_x = (
+            torch.sparse.mm(graph_mesh_ops.Gx_sparse, T_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
+        grad_T_y = (
+            torch.sparse.mm(graph_mesh_ops.Gy_sparse, T_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
 
-        grad_P_x = torch.sparse.mm(graph_mesh_ops.Gx_sparse, P_flat).reshape(N, B, L).permute(1, 2, 0)
-        grad_P_y = torch.sparse.mm(graph_mesh_ops.Gy_sparse, P_flat).reshape(N, B, L).permute(1, 2, 0)
+        grad_P_x = (
+            torch.sparse.mm(graph_mesh_ops.Gx_sparse, P_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
+        grad_P_y = (
+            torch.sparse.mm(graph_mesh_ops.Gy_sparse, P_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
 
         # Isolated pentagon spatial derivative magnitude
         pentagon_var_T = (grad_T_x**2 + grad_T_y**2) * mask
@@ -172,7 +196,7 @@ class AIDASurrogateLoss(nn.Module):
         pred: torch.Tensor,
         graph_mesh_ops: M4MeshOperators,
         edge_index_vert: torch.Tensor = None,
-        h_3d: torch.Tensor = None
+        h_3d: torch.Tensor = None,
     ) -> torch.Tensor:
         """Computes 3D horizontal Navier-Stokes momentum residuals."""
         R_d = 287.05
@@ -187,21 +211,47 @@ class AIDASurrogateLoss(nn.Module):
         t_abs = torch.exp(ln_T * self.std_ln_t + self.mu_ln_t)
 
         Omega = 7.292115e-5
-        f_coriolis = (2.0 * Omega * torch.sin(graph_mesh_ops.lat_deg * (np.pi / 180.0))).to(pred.device)
+        f_coriolis = (
+            2.0 * Omega * torch.sin(graph_mesh_ops.lat_deg * (np.pi / 180.0))
+        ).to(pred.device)
         f_coriolis = f_coriolis.view(1, 1, N).expand(B, L, N)
 
         u_flat = u.permute(2, 0, 1).reshape(N, B * L)
         v_flat = v.permute(2, 0, 1).reshape(N, B * L)
         p_flat = ln_P.permute(2, 0, 1).reshape(N, B * L)
 
-        du_dx = torch.sparse.mm(graph_mesh_ops.Gx_sparse, u_flat).reshape(N, B, L).permute(1, 2, 0)
-        du_dy = torch.sparse.mm(graph_mesh_ops.Gy_sparse, u_flat).reshape(N, B, L).permute(1, 2, 0)
+        du_dx = (
+            torch.sparse.mm(graph_mesh_ops.Gx_sparse, u_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
+        du_dy = (
+            torch.sparse.mm(graph_mesh_ops.Gy_sparse, u_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
 
-        dv_dx = torch.sparse.mm(graph_mesh_ops.Gx_sparse, v_flat).reshape(N, B, L).permute(1, 2, 0)
-        dv_dy = torch.sparse.mm(graph_mesh_ops.Gy_sparse, v_flat).reshape(N, B, L).permute(1, 2, 0)
+        dv_dx = (
+            torch.sparse.mm(graph_mesh_ops.Gx_sparse, v_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
+        dv_dy = (
+            torch.sparse.mm(graph_mesh_ops.Gy_sparse, v_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
 
-        dp_dx = torch.sparse.mm(graph_mesh_ops.Gx_sparse, p_flat).reshape(N, B, L).permute(1, 2, 0)
-        dp_dy = torch.sparse.mm(graph_mesh_ops.Gy_sparse, p_flat).reshape(N, B, L).permute(1, 2, 0)
+        dp_dx = (
+            torch.sparse.mm(graph_mesh_ops.Gx_sparse, p_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
+        dp_dy = (
+            torch.sparse.mm(graph_mesh_ops.Gy_sparse, p_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
 
         if h_3d is not None and h_3d.dim() == 4:
             dz = torch.abs(torch.diff(h_3d.squeeze(1), dim=1))
@@ -229,13 +279,13 @@ class AIDASurrogateLoss(nn.Module):
         R_u = advection_u - (f_coriolis * v) + pgf_u
         R_v = advection_v + (f_coriolis * u) + pgf_v
 
-        return torch.mean(R_u ** 2) + torch.mean(R_v ** 2)
+        return torch.mean(R_u**2) + torch.mean(R_v**2)
 
     def compute_vertical_momentum_residual_loss(
         self,
         pred: torch.Tensor,
         graph_mesh_ops: M4MeshOperators,
-        h_3d: torch.Tensor = None
+        h_3d: torch.Tensor = None,
     ) -> torch.Tensor:
         """Computes non-dimensionalized vertical momentum residuals."""
         g = 9.80665
@@ -267,8 +317,16 @@ class AIDASurrogateLoss(nn.Module):
         hydrostatic_imbalance = (pgf_w - g) / g
 
         w_flat = w.permute(2, 0, 1).reshape(N, B * L)
-        dw_dx = torch.sparse.mm(graph_mesh_ops.Gx_sparse, w_flat).reshape(N, B, L).permute(1, 2, 0)
-        dw_dy = torch.sparse.mm(graph_mesh_ops.Gy_sparse, w_flat).reshape(N, B, L).permute(1, 2, 0)
+        dw_dx = (
+            torch.sparse.mm(graph_mesh_ops.Gx_sparse, w_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
+        dw_dy = (
+            torch.sparse.mm(graph_mesh_ops.Gy_sparse, w_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
 
         dw_dz = torch.diff(w, dim=1)
         dw_dz = torch.cat([dw_dz, dw_dz[:, -1:, :]], dim=1) / dz
@@ -280,14 +338,16 @@ class AIDASurrogateLoss(nn.Module):
         cos_lat = cos_lat.view(1, 1, N).expand(B, L, N)
         coriolis_w = (2.0 * Omega * u * cos_lat) / g
 
-        residual_w = advection_w - hydrostatic_imbalance + metric_centrifugal + coriolis_w
-        return torch.mean(residual_w ** 2)
+        residual_w = (
+            advection_w - hydrostatic_imbalance + metric_centrifugal + coriolis_w
+        )
+        return torch.mean(residual_w**2)
 
     def compute_continuity_residual_loss(
         self,
         pred: torch.Tensor,
         graph_mesh_ops: M4MeshOperators,
-        h_3d: torch.Tensor = None
+        h_3d: torch.Tensor = None,
     ) -> torch.Tensor:
         """Computes non-dimensionalized log-state mass continuity residuals."""
         B, C, L, N = pred.shape
@@ -308,11 +368,27 @@ class AIDASurrogateLoss(nn.Module):
         v_flat = v.permute(2, 0, 1).reshape(N, B * L)
         rho_flat = ln_rho.permute(2, 0, 1).reshape(N, B * L)
 
-        drho_dx = torch.sparse.mm(graph_mesh_ops.Gx_sparse, rho_flat).reshape(N, B, L).permute(1, 2, 0)
-        drho_dy = torch.sparse.mm(graph_mesh_ops.Gy_sparse, rho_flat).reshape(N, B, L).permute(1, 2, 0)
+        drho_dx = (
+            torch.sparse.mm(graph_mesh_ops.Gx_sparse, rho_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
+        drho_dy = (
+            torch.sparse.mm(graph_mesh_ops.Gy_sparse, rho_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
 
-        du_dx = torch.sparse.mm(graph_mesh_ops.Gx_sparse, u_flat).reshape(N, B, L).permute(1, 2, 0)
-        dv_dy = torch.sparse.mm(graph_mesh_ops.Gy_sparse, v_flat).reshape(N, B, L).permute(1, 2, 0)
+        du_dx = (
+            torch.sparse.mm(graph_mesh_ops.Gx_sparse, u_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
+        dv_dy = (
+            torch.sparse.mm(graph_mesh_ops.Gy_sparse, v_flat)
+            .reshape(N, B, L)
+            .permute(1, 2, 0)
+        )
 
         drho_dz = torch.diff(ln_rho, dim=1)
         drho_dz = torch.cat([drho_dz, drho_dz[:, -1:, :]], dim=1) / dz
@@ -324,7 +400,7 @@ class AIDASurrogateLoss(nn.Module):
         div_V = du_dx + dv_dy + dw_dz
 
         residual_cont = (advection_rho + div_V) / 1e-4
-        return torch.mean(residual_cont ** 2)
+        return torch.mean(residual_cont**2)
 
     def forward(
         self,
@@ -335,7 +411,7 @@ class AIDASurrogateLoss(nn.Module):
         graph_mesh_ops: M4MeshOperators = None,
         valid_mask: torch.Tensor = None,
         h_3d: torch.Tensor = None,
-        static_topo: torch.Tensor = None
+        static_topo: torch.Tensor = None,
     ) -> tuple[torch.Tensor, dict]:
         """Computes total loss and itemized metrics breakdown."""
         metrics = {}
@@ -347,7 +423,9 @@ class AIDASurrogateLoss(nn.Module):
                 mask_expanded = mask_expanded.unsqueeze(1)
             mask_expanded = mask_expanded.expand_as(pred)
 
-            mse_loss = torch.sum(((pred - target) ** 2) * mask_expanded) / (torch.sum(mask_expanded) + 1e-8)
+            mse_loss = torch.sum(((pred - target) ** 2) * mask_expanded) / (
+                torch.sum(mask_expanded) + 1e-8
+            )
         else:
             mse_loss = F.mse_loss(pred, target)
 
@@ -365,7 +443,9 @@ class AIDASurrogateLoss(nn.Module):
             while ke_mask.dim() < ke_pred.dim():
                 ke_mask = ke_mask.unsqueeze(0)
             ke_mask = ke_mask.expand_as(ke_pred)
-            loss_ke = torch.sum(((ke_pred - ke_true) ** 2) * ke_mask) / (torch.sum(ke_mask) + 1e-8)
+            loss_ke = torch.sum(((ke_pred - ke_true) ** 2) * ke_mask) / (
+                torch.sum(ke_mask) + 1e-8
+            )
         else:
             loss_ke = F.mse_loss(ke_pred, ke_true)
 
@@ -379,11 +459,13 @@ class AIDASurrogateLoss(nn.Module):
             while dir_mask.dim() < cos_sim.dim():
                 dir_mask = dir_mask.unsqueeze(0)
             dir_mask = dir_mask.expand_as(cos_sim)
-            loss_dir = torch.sum((1.0 - cos_sim) * dir_mask) / (torch.sum(dir_mask) + 1e-8)
+            loss_dir = torch.sum((1.0 - cos_sim) * dir_mask) / (
+                torch.sum(dir_mask) + 1e-8
+            )
         else:
             loss_dir = torch.mean(1.0 - cos_sim)
 
-        total_loss += (self.w_wind_ke * loss_ke + self.w_wind_dir * loss_dir)
+        total_loss += self.w_wind_ke * loss_ke + self.w_wind_dir * loss_dir
         metrics["loss_wind_ke"] = loss_ke.item()
         metrics["loss_wind_dir"] = loss_dir.item()
 
@@ -398,10 +480,12 @@ class AIDASurrogateLoss(nn.Module):
                 grad_x = torch.sparse.mm(graph_mesh_ops.Gx_sparse, p_flat)
                 grad_y = torch.sparse.mm(graph_mesh_ops.Gy_sparse, p_flat)
 
-                laplacian_p = torch.sparse.mm(graph_mesh_ops.Gx_sparse, grad_x) + torch.sparse.mm(graph_mesh_ops.Gy_sparse, grad_y)
-                loss_laplacian_p = torch.mean(laplacian_p ** 2)
+                laplacian_p = torch.sparse.mm(
+                    graph_mesh_ops.Gx_sparse, grad_x
+                ) + torch.sparse.mm(graph_mesh_ops.Gy_sparse, grad_y)
+                loss_laplacian_p = torch.mean(laplacian_p**2)
 
-                total_loss += (self.w_laplacian_p * loss_laplacian_p)
+                total_loss += self.w_laplacian_p * loss_laplacian_p
                 metrics["loss_laplacian_p"] = loss_laplacian_p.item()
         else:
             metrics["loss_laplacian_p"] = 0.0
@@ -409,11 +493,9 @@ class AIDASurrogateLoss(nn.Module):
         # 4. Pentagon Vertex Smoothness Penalty
         if graph_mesh_ops is not None and self.w_pentagon_penalty > 0.0:
             loss_pentagon = self.compute_pentagon_smoothness_loss(
-                pred=pred,
-                edge_index=edge_index,
-                graph_mesh_ops=graph_mesh_ops
+                pred=pred, edge_index=edge_index, graph_mesh_ops=graph_mesh_ops
             )
-            total_loss += (self.w_pentagon_penalty * loss_pentagon)
+            total_loss += self.w_pentagon_penalty * loss_pentagon
             metrics["loss_pentagon"] = loss_pentagon.item()
         else:
             metrics["loss_pentagon"] = 0.0
@@ -421,11 +503,9 @@ class AIDASurrogateLoss(nn.Module):
         # 5. Log-State Mass Continuity Residual Loss
         if graph_mesh_ops is not None and self.w_continuity > 0.0:
             loss_continuity = self.compute_continuity_residual_loss(
-                pred=pred,
-                graph_mesh_ops=graph_mesh_ops,
-                h_3d=h_3d
+                pred=pred, graph_mesh_ops=graph_mesh_ops, h_3d=h_3d
             )
-            total_loss += (self.w_continuity * loss_continuity)
+            total_loss += self.w_continuity * loss_continuity
             metrics["loss_continuity"] = loss_continuity.item()
         else:
             metrics["loss_continuity"] = 0.0
@@ -433,11 +513,9 @@ class AIDASurrogateLoss(nn.Module):
         # 6. Non-Hydrostatic Vertical Momentum Residual Loss
         if graph_mesh_ops is not None and self.w_vert_dynamics > 0.0:
             loss_vert_dynamics = self.compute_vertical_momentum_residual_loss(
-                pred=pred,
-                graph_mesh_ops=graph_mesh_ops,
-                h_3d=h_3d
+                pred=pred, graph_mesh_ops=graph_mesh_ops, h_3d=h_3d
             )
-            total_loss += (self.w_vert_dynamics * loss_vert_dynamics)
+            total_loss += self.w_vert_dynamics * loss_vert_dynamics
             metrics["loss_vert_dynamics"] = loss_vert_dynamics.item()
         else:
             metrics["loss_vert_dynamics"] = 0.0
@@ -448,9 +526,9 @@ class AIDASurrogateLoss(nn.Module):
                 pred=pred,
                 graph_mesh_ops=graph_mesh_ops,
                 edge_index_vert=edge_index_vert,
-                h_3d=h_3d
+                h_3d=h_3d,
             )
-            total_loss += (self.w_dynamics * loss_momentum)
+            total_loss += self.w_dynamics * loss_momentum
             metrics["loss_momentum"] = loss_momentum.item()
         else:
             metrics["loss_momentum"] = 0.0

@@ -10,12 +10,15 @@ Zero-Delta Clamping for 12 Pentagonal Vertices to eliminate topological spikes.
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
+
 # Import the filter class from your new filter file
 from models.grid_filters import IcosahedralPentagonFilter
 
-def compute_node_degree_normalization(edge_index: torch.Tensor, num_nodes: int) -> torch.Tensor:
+
+def compute_node_degree_normalization(
+    edge_index: torch.Tensor, num_nodes: int
+) -> torch.Tensor:
     """
     Computes square-root inverse node degree scaling factors:
       - Hexagonal Nodes (degree 6) -> sqrt(6.0 / 6.0) = 1.0000
@@ -32,6 +35,7 @@ def compute_node_degree_normalization(edge_index: torch.Tensor, num_nodes: int) 
 
 class Directional3DConvBlock(nn.Module):
     """Memory-efficient 3D Message-passing layer for icosahedral level grids."""
+
     def __init__(self, hidden_dim: int):
         super().__init__()
         self.lin_msg_h = nn.Linear(hidden_dim, hidden_dim)
@@ -39,7 +43,7 @@ class Directional3DConvBlock(nn.Module):
         self.fc_update = nn.Sequential(
             nn.Linear(hidden_dim * 2, hidden_dim),
             nn.SiLU(),
-            nn.Linear(hidden_dim, hidden_dim)
+            nn.Linear(hidden_dim, hidden_dim),
         )
         self.norm = nn.LayerNorm(hidden_dim)
 
@@ -48,7 +52,7 @@ class Directional3DConvBlock(nn.Module):
         x: torch.Tensor,
         edge_index: torch.Tensor,
         edge_index_vert: torch.Tensor = None,
-        degree_norm: torch.Tensor = None
+        degree_norm: torch.Tensor = None,
     ) -> torch.Tensor:
         batch_size, num_nodes, hidden_dim = x.shape
 
@@ -62,7 +66,10 @@ class Directional3DConvBlock(nn.Module):
 
         # Apply degree normalization (handling 3D vertical level expansion)
         if degree_norm is not None:
-            if degree_norm.shape[0] != num_nodes and num_nodes % degree_norm.shape[0] == 0:
+            if (
+                degree_norm.shape[0] != num_nodes
+                and num_nodes % degree_norm.shape[0] == 0
+            ):
                 num_levels = num_nodes // degree_norm.shape[0]
                 norm_scale = degree_norm.repeat(num_levels).view(1, num_nodes, 1)
             else:
@@ -86,6 +93,7 @@ class Directional3DConvBlock(nn.Module):
 
 class GraphConvBlock(Directional3DConvBlock):
     """Backward-compatible alias for Directional3DConvBlock."""
+
     pass
 
 
@@ -95,6 +103,7 @@ class IcosahedralGNNSurrogate(nn.Module):
     Supports checkpoint loading from 452-channel weights (14 vars * 32 levels + 4 static topo features).
     Enforces Zero-Delta Clamping on 12 Pentagonal Vertices to eliminate topological spikes.
     """
+
     def __init__(
         self,
         in_vars: int = 14,
@@ -102,7 +111,7 @@ class IcosahedralGNNSurrogate(nn.Module):
         num_static_feats: int = 4,
         hidden_dim: int = 256,
         num_levels: int = 32,
-        num_layers: int = 4
+        num_layers: int = 4,
     ):
         super().__init__()
         self.in_vars = in_vars
@@ -115,13 +124,13 @@ class IcosahedralGNNSurrogate(nn.Module):
         total_in_dim = (in_vars * num_levels) + num_static_feats
 
         self.encoder = nn.Linear(total_in_dim, hidden_dim)
-        self.gnn_layers = nn.ModuleList([
-            Directional3DConvBlock(hidden_dim=hidden_dim) for _ in range(num_layers)
-        ])
+        self.gnn_layers = nn.ModuleList(
+            [Directional3DConvBlock(hidden_dim=hidden_dim) for _ in range(num_layers)]
+        )
         self.decoder = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim),
             nn.SiLU(),
-            nn.Linear(hidden_dim, out_vars * num_levels)
+            nn.Linear(hidden_dim, out_vars * num_levels),
         )
 
         # Replaced eager initialization with a module placeholder
@@ -143,7 +152,9 @@ class IcosahedralGNNSurrogate(nn.Module):
         if self.decoder[-1].bias is not None:
             nn.init.zeros_(self.decoder[-1].bias)
 
-    def _apply_pentagon_1hop_filter(self, pred: torch.Tensor, edge_index: torch.Tensor) -> torch.Tensor:
+    def _apply_pentagon_1hop_filter(
+        self, pred: torch.Tensor, edge_index: torch.Tensor
+    ) -> torch.Tensor:
         """
         Applies a localized 1-hop neighbor average filter directly to the 12 pentagonal vertices
         for Temperature (channel 0) and Pressure (channel 6) fields.
@@ -151,7 +162,10 @@ class IcosahedralGNNSurrogate(nn.Module):
         """
         B, C, L, N = pred.shape  # N = 40962 horizontal mesh nodes
 
-        if self.pentagon_idx_cache is None or self.pentagon_idx_cache.device != pred.device:
+        if (
+            self.pentagon_idx_cache is None
+            or self.pentagon_idx_cache.device != pred.device
+        ):
             edges_2d = edge_index % N
             row, col = edges_2d[0], edges_2d[1]
 
@@ -168,10 +182,13 @@ class IcosahedralGNNSurrogate(nn.Module):
                     neighbors_list.append(unique_nbrs)
 
             if len(pent_nodes_list) != 12:
-                deg_counts = torch.tensor([
-                    torch.unique(torch.cat([col[row == i], row[col == i]])).numel()
-                    for i in range(N)
-                ], device=pred.device)
+                deg_counts = torch.tensor(
+                    [
+                        torch.unique(torch.cat([col[row == i], row[col == i]])).numel()
+                        for i in range(N)
+                    ],
+                    device=pred.device,
+                )
                 _, pent_nodes_tensor = torch.topk(deg_counts, k=12, largest=False)
 
                 neighbors_list = []
@@ -182,13 +199,21 @@ class IcosahedralGNNSurrogate(nn.Module):
                     neighbors_list.append(nbrs)
                 pent_nodes_list = pent_nodes_tensor.tolist()
 
-            self.pentagon_idx_cache = torch.tensor(pent_nodes_list, dtype=torch.long, device=pred.device)
-            self.pentagon_neighbor_masks = torch.stack(neighbors_list).to(pred.device)  # [12, 5]
+            self.pentagon_idx_cache = torch.tensor(
+                pent_nodes_list, dtype=torch.long, device=pred.device
+            )
+            self.pentagon_neighbor_masks = torch.stack(neighbors_list).to(
+                pred.device
+            )  # [12, 5]
 
         pred_smoothed = pred.clone()
 
-        nbr_t_mean = torch.mean(pred[:, 0, :, self.pentagon_neighbor_masks], dim=-1)  # [B, L, 12]
-        nbr_p_mean = torch.mean(pred[:, 6, :, self.pentagon_neighbor_masks], dim=-1)  # [B, L, 12]
+        nbr_t_mean = torch.mean(
+            pred[:, 0, :, self.pentagon_neighbor_masks], dim=-1
+        )  # [B, L, 12]
+        nbr_p_mean = torch.mean(
+            pred[:, 6, :, self.pentagon_neighbor_masks], dim=-1
+        )  # [B, L, 12]
 
         pred_smoothed[:, 0, :, self.pentagon_idx_cache] = nbr_t_mean
         pred_smoothed[:, 6, :, self.pentagon_idx_cache] = nbr_p_mean
@@ -200,7 +225,7 @@ class IcosahedralGNNSurrogate(nn.Module):
         x_dynamic: torch.Tensor,
         edge_index: torch.Tensor,
         edge_index_vert: torch.Tensor = None,
-        static_topo: torch.Tensor = None
+        static_topo: torch.Tensor = None,
     ) -> torch.Tensor:
         x_dynamic = torch.nan_to_num(x_dynamic, nan=0.0, posinf=3.0, neginf=-3.0)
 
@@ -212,8 +237,13 @@ class IcosahedralGNNSurrogate(nn.Module):
         x_flat = x_dynamic.view(batch_size, num_vars * num_levels, num_nodes)
 
         # Compute degree normalization vector once per grid size
-        if self.degree_norm_cache is None or self.degree_norm_cache.shape[0] != num_nodes:
-            self.degree_norm_cache = compute_node_degree_normalization(edge_index, num_nodes).to(x_dynamic.device)
+        if (
+            self.degree_norm_cache is None
+            or self.degree_norm_cache.shape[0] != num_nodes
+        ):
+            self.degree_norm_cache = compute_node_degree_normalization(
+                edge_index, num_nodes
+            ).to(x_dynamic.device)
 
         if static_topo is not None:
             if static_topo.dim() == 2:
@@ -221,18 +251,22 @@ class IcosahedralGNNSurrogate(nn.Module):
             static_topo = torch.nan_to_num(static_topo, nan=0.0, posinf=1.0, neginf=0.0)
 
             if static_topo.shape[1] > self.num_static_feats:
-                static_topo = static_topo[:, :self.num_static_feats, :]
+                static_topo = static_topo[:, : self.num_static_feats, :]
 
             x_flat = torch.cat([x_flat, static_topo], dim=1)
 
         x_flat = x_flat.permute(0, 2, 1)  # [Batch, Nodes, Channels=452]
-        feat = self.encoder(x_flat)       # [Batch, Nodes, Hidden_Dim]
+        feat = self.encoder(x_flat)  # [Batch, Nodes, Hidden_Dim]
 
         if edge_index_vert is not None:
             horiz_edges_list = [edge_index + (k * num_nodes) for k in range(num_levels)]
             edge_index_3d_horiz = torch.cat(horiz_edges_list, dim=1)
 
-            feat = feat.unsqueeze(1).expand(-1, num_levels, -1, -1).reshape(batch_size, num_levels * num_nodes, -1)
+            feat = (
+                feat.unsqueeze(1)
+                .expand(-1, num_levels, -1, -1)
+                .reshape(batch_size, num_levels * num_nodes, -1)
+            )
 
             for gnn in self.gnn_layers:
                 if self.training:
@@ -242,14 +276,14 @@ class IcosahedralGNNSurrogate(nn.Module):
                         edge_index_3d_horiz,
                         edge_index_vert,
                         self.degree_norm_cache,
-                        use_reentrant=False
+                        use_reentrant=False,
                     )
                 else:
                     feat = gnn(
                         feat,
                         edge_index_3d_horiz,
                         edge_index_vert=edge_index_vert,
-                        degree_norm=self.degree_norm_cache
+                        degree_norm=self.degree_norm_cache,
                     )
 
             feat = feat.view(batch_size, num_levels, num_nodes, -1).mean(dim=1)
@@ -262,47 +296,59 @@ class IcosahedralGNNSurrogate(nn.Module):
                         edge_index,
                         None,
                         self.degree_norm_cache,
-                        use_reentrant=False
+                        use_reentrant=False,
                     )
                 else:
                     feat = gnn(
                         feat,
                         edge_index,
                         edge_index_vert=None,
-                        degree_norm=self.degree_norm_cache
+                        degree_norm=self.degree_norm_cache,
                     )
 
         delta_gnn_flat = self.decoder(feat)
-        delta_gnn = delta_gnn_flat.permute(0, 2, 1).view(batch_size, self.out_vars, self.num_levels, num_nodes)
+        delta_gnn = delta_gnn_flat.permute(0, 2, 1).view(
+            batch_size, self.out_vars, self.num_levels, num_nodes
+        )
         delta_gnn = torch.clamp(delta_gnn, min=-0.05, max=0.05)
 
         # Cache pentagon node indices if not present
-        if self.pentagon_idx_cache is None or self.pentagon_idx_cache.device != x_dynamic.device:
+        if (
+            self.pentagon_idx_cache is None
+            or self.pentagon_idx_cache.device != x_dynamic.device
+        ):
             edges_2d = edge_index % num_nodes
             row, col = edges_2d[0], edges_2d[1]
-            deg_counts = torch.tensor([
-                torch.unique(torch.cat([col[row == i], row[col == i]])).numel()
-                for i in range(num_nodes)
-            ], device=x_dynamic.device)
+            deg_counts = torch.tensor(
+                [
+                    torch.unique(torch.cat([col[row == i], row[col == i]])).numel()
+                    for i in range(num_nodes)
+                ],
+                device=x_dynamic.device,
+            )
             _, pent_nodes_tensor = torch.topk(deg_counts, k=12, largest=False)
             self.pentagon_idx_cache = pent_nodes_tensor
 
         # ZERO OUT residual deltas strictly on the 12 pentagon nodes before residual add
         delta_gnn_clean = delta_gnn.clone()
-        delta_gnn_clean[:, 0, :, self.pentagon_idx_cache] = 0.0  # Zero out Temperature delta
-        delta_gnn_clean[:, 6, :, self.pentagon_idx_cache] = 0.0  # Zero out Pressure delta
+        delta_gnn_clean[:, 0, :, self.pentagon_idx_cache] = (
+            0.0  # Zero out Temperature delta
+        )
+        delta_gnn_clean[:, 6, :, self.pentagon_idx_cache] = (
+            0.0  # Zero out Pressure delta
+        )
 
         # Residual update with background state x_0
         x_pred = x_0 + delta_gnn_clean
 
         # Physical bounds
-        c0 = torch.clamp(x_pred[:, 0:1, :, :], min=5.10, max=5.85)    # T
+        c0 = torch.clamp(x_pred[:, 0:1, :, :], min=5.10, max=5.85)  # T
         c1 = torch.clamp(x_pred[:, 1:2, :, :], min=-100.0, max=100.0)  # U
         c2 = torch.clamp(x_pred[:, 2:3, :, :], min=-100.0, max=100.0)  # V
-        c3 = torch.clamp(x_pred[:, 3:4, :, :], min=-10.0, max=10.0)    # W
-        c4 = torch.clamp(x_pred[:, 4:5, :, :], min=0.0, max=0.035)     # q
-        c5 = torch.clamp(x_pred[:, 5:6, :, :], min=-2.50, max=1.0)    # ln(rho)
-        c6 = torch.clamp(x_pred[:, 6:7, :, :], min=4.60, max=11.60)   # ln(P)
+        c3 = torch.clamp(x_pred[:, 3:4, :, :], min=-10.0, max=10.0)  # W
+        c4 = torch.clamp(x_pred[:, 4:5, :, :], min=0.0, max=0.035)  # q
+        c5 = torch.clamp(x_pred[:, 5:6, :, :], min=-2.50, max=1.0)  # ln(rho)
+        c6 = torch.clamp(x_pred[:, 6:7, :, :], min=4.60, max=11.60)  # ln(P)
 
         x_pred_bounded = torch.cat([c0, c1, c2, c3, c4, c5, c6], dim=1)
         x_out = torch.where(torch.isnan(x_pred_bounded), x_0, x_pred_bounded)
@@ -313,9 +359,7 @@ class IcosahedralGNNSurrogate(nn.Module):
         # Lazy initialize the filter using edge_index on first execution
         if self.pentagon_filter is None or self.pentagon_filter.num_nodes != num_nodes:
             self.pentagon_filter = IcosahedralPentagonFilter(
-                edge_index=edge_index % num_nodes,
-                num_nodes=num_nodes,
-                alpha=alpha_val
+                edge_index=edge_index % num_nodes, num_nodes=num_nodes, alpha=alpha_val
             ).to(x_out.device)
 
         # Apply localized anti-aliasing filter to target grid pentagons

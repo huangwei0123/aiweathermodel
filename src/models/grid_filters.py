@@ -2,6 +2,7 @@
 import torch
 import torch.nn as nn
 
+
 class IcosahedralPentagonFilter(nn.Module):
     """
     Localized anti-aliasing filter for icosahedral dual grids.
@@ -9,6 +10,7 @@ class IcosahedralPentagonFilter(nn.Module):
     smoothing to them and their 1-ring neighbors while leaving
     hexagonal nodes untouched.
     """
+
     def __init__(self, edge_index: torch.Tensor, num_nodes: int, alpha: float = 0.35):
         super().__init__()
         self.num_nodes = num_nodes
@@ -20,11 +22,13 @@ class IcosahedralPentagonFilter(nn.Module):
         degrees.scatter_add_(0, dst, torch.ones_like(dst, dtype=torch.long))
 
         # 2. Identify the 12 pentagon nodes (degree == 5)
-        pentagon_mask = (degrees == 5)
+        pentagon_mask = degrees == 5
         pentagon_indices = torch.where(pentagon_mask)[0]
 
         # 3. Find 1-ring neighbors of pentagon nodes
-        neighbor_mask = torch.zeros(num_nodes, dtype=torch.bool, device=edge_index.device)
+        neighbor_mask = torch.zeros(
+            num_nodes, dtype=torch.bool, device=edge_index.device
+        )
         for p in pentagon_indices:
             neighbors_out = dst[src == p]
             neighbors_in = src[dst == p]
@@ -39,7 +43,9 @@ class IcosahedralPentagonFilter(nn.Module):
         adj = self._build_normalized_adj(edge_index, num_nodes)
         self.register_buffer("adj_matrix", adj)
 
-    def _build_normalized_adj(self, edge_index: torch.Tensor, num_nodes: int) -> torch.Tensor:
+    def _build_normalized_adj(
+        self, edge_index: torch.Tensor, num_nodes: int
+    ) -> torch.Tensor:
         """Builds a row-normalized sparse adjacency matrix with self-loops."""
         device = edge_index.device
         src, dst = edge_index
@@ -66,7 +72,7 @@ class IcosahedralPentagonFilter(nn.Module):
         Supports 2D [N, C], 3D [B, N, C], or 4D [B, Vars, Levels, N] tensors.
         """
         orig_shape = x.shape
-        
+
         # Handle 4D weather model outputs: [B, Vars, Levels, N]
         if x.dim() == 4:
             B, V, L, N = x.shape
@@ -79,7 +85,11 @@ class IcosahedralPentagonFilter(nn.Module):
         if x.dim() == 2:
             x = x.unsqueeze(0)
 
-        return self._apply_smoothing(x).squeeze(0) if len(orig_shape) == 2 else self._apply_smoothing(x)
+        return (
+            self._apply_smoothing(x).squeeze(0)
+            if len(orig_shape) == 2
+            else self._apply_smoothing(x)
+        )
 
     def _apply_smoothing(self, x: torch.Tensor) -> torch.Tensor:
         """Applies spatial aggregation to [B, N, C] tensors."""

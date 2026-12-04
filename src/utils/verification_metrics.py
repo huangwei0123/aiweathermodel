@@ -42,7 +42,12 @@ def calc_bias(fcst: np.ndarray, ref: np.ndarray, weights: np.ndarray = None) -> 
     return float(np.nanmean(bias))
 
 
-def calc_acc(fcst: np.ndarray, ref: np.ndarray, clim: np.ndarray = None, weights: np.ndarray = None) -> float:
+def calc_acc(
+    fcst: np.ndarray,
+    ref: np.ndarray,
+    clim: np.ndarray = None,
+    weights: np.ndarray = None,
+) -> float:
     """
     Anomaly Correlation Coefficient (ACC).
     If climatology 'clim' is None, anomalies are calculated relative to the field spatial mean.
@@ -57,12 +62,12 @@ def calc_acc(fcst: np.ndarray, ref: np.ndarray, clim: np.ndarray = None, weights
     if weights is not None:
         w = weights[:, None]
         covariance = np.nansum(w * f_prime * r_prime)
-        variance_f = np.nansum(w * (f_prime ** 2))
-        variance_r = np.nansum(w * (r_prime ** 2))
+        variance_f = np.nansum(w * (f_prime**2))
+        variance_r = np.nansum(w * (r_prime**2))
     else:
         covariance = np.nansum(f_prime * r_prime)
-        variance_f = np.nansum(f_prime ** 2)
-        variance_r = np.nansum(r_prime ** 2)
+        variance_f = np.nansum(f_prime**2)
+        variance_r = np.nansum(r_prime**2)
 
     denom = np.sqrt(variance_f * variance_r)
     if denom == 0:
@@ -79,7 +84,9 @@ def calc_relative_diff(fcst: np.ndarray, ref: np.ndarray) -> float:
     return float((np.nanmean(np.abs(fcst - ref)) / denom) * 100.0)
 
 
-def evaluate_variable(fcst_arr: xr.DataArray, ref_arr: xr.DataArray, lats: np.ndarray) -> dict:
+def evaluate_variable(
+    fcst_arr: xr.DataArray, ref_arr: xr.DataArray, lats: np.ndarray
+) -> dict:
     """
     Evaluates a single variable layer-by-layer or across the entire array.
     Returns a dictionary of overall and vertical level metrics.
@@ -109,13 +116,14 @@ def evaluate_variable(fcst_arr: xr.DataArray, ref_arr: xr.DataArray, lats: np.nd
             r_slice = ref_arr.isel({height_dim: h_idx}).values
 
             level_val = float(fcst_arr[height_dim].values[h_idx])
-            level_results.append({
-                "level": level_val,
-                "RMSE": calc_rmse(f_slice, r_slice, weights),
-                "MAE": calc_mae(f_slice, r_slice, weights),
-                "BIAS": calc_bias(f_slice, r_slice, weights),
-                "ACC": calc_acc(f_slice, r_slice, weights=weights),
-            })
+            level_results.append(
+                {
+                    "level": level_val,
+                    "RMSE": calc_rmse(f_slice, r_slice, weights),
+                    "MAE": calc_mae(f_slice, r_slice, weights),
+                    "BIAS": calc_bias(f_slice, r_slice, weights),
+                    "ACC": calc_acc(f_slice, r_slice, weights=weights),
+                }
+            )
 
     return {"overall": overall_results, "levels": level_results}
-
