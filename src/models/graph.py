@@ -12,7 +12,9 @@ def generate_or_load_edge_index(num_nodes: int, edge_file: str = "") -> torch.Te
             edge_index = edge_index["edge_index"]
         return edge_index.to(torch.long)
 
-    print(f"[GRAPH] Generating synthetic icosahedral mesh graph for {num_nodes} nodes...")
+    print(
+        f"[GRAPH] Generating synthetic icosahedral mesh graph for {num_nodes} nodes..."
+    )
     phi = np.linspace(0, np.pi, int(np.sqrt(num_nodes)))
     theta = np.linspace(0, 2 * np.pi, int(np.sqrt(num_nodes)))
     phi_m, theta_m = np.meshgrid(phi, theta)
@@ -23,6 +25,7 @@ def generate_or_load_edge_index(num_nodes: int, edge_file: str = "") -> torch.Te
     coords = np.vstack([x.ravel(), y.ravel(), z.ravel()]).T[:num_nodes]
 
     from scipy.spatial import cKDTree
+
     tree = cKDTree(coords)
     _, indices = tree.query(coords, k=7)
 
@@ -33,6 +36,7 @@ def generate_or_load_edge_index(num_nodes: int, edge_file: str = "") -> torch.Te
             dst_list.append(n)
 
     return torch.tensor([src_list, dst_list], dtype=torch.long)
+
 
 def generate_vertical_edge_index(num_nodes: int, num_levels: int) -> torch.Tensor:
     """
@@ -48,7 +52,9 @@ def generate_vertical_edge_index(num_nodes: int, num_levels: int) -> torch.Tenso
         level_k_plus_1_offset = (k + 1) * num_nodes
 
         nodes_k = torch.arange(num_nodes, dtype=torch.long) + level_k_offset
-        nodes_k_plus_1 = torch.arange(num_nodes, dtype=torch.long) + level_k_plus_1_offset
+        nodes_k_plus_1 = (
+            torch.arange(num_nodes, dtype=torch.long) + level_k_plus_1_offset
+        )
 
         # Upward edges (k -> k+1)
         edges_src.append(nodes_k)
@@ -58,9 +64,6 @@ def generate_vertical_edge_index(num_nodes: int, num_levels: int) -> torch.Tenso
         edges_src.append(nodes_k_plus_1)
         edges_dst.append(nodes_k)
 
-    edge_index_vert = torch.stack([
-        torch.cat(edges_src),
-        torch.cat(edges_dst)
-    ], dim=0)
+    edge_index_vert = torch.stack([torch.cat(edges_src), torch.cat(edges_dst)], dim=0)
 
     return edge_index_vert

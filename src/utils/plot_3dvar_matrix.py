@@ -5,7 +5,6 @@ Safely handles non-finite values (NaN/Inf), constant field slices, and unstructu
 """
 
 import argparse
-import sys
 from pathlib import Path
 import numpy as np
 import xarray as xr
@@ -31,7 +30,7 @@ def inspect_netcdf_sanitizations(ds: xr.Dataset):
         max_val = np.nanmax(arr) if total > n_nan else np.nan
         print(
             f"Variable: {v:25s} | Shape: {str(arr.shape):15s} | "
-            f"NaNs: {n_nan:6d} ({(n_nan/total)*100:.1f}%) | "
+            f"NaNs: {n_nan:6d} ({(n_nan / total) * 100:.1f}%) | "
             f"Infs: {n_inf:6d} | Min: {min_val:.4f} | Max: {max_val:.4f}"
         )
     print("-------------------------------------------------------\n")
@@ -58,7 +57,9 @@ def get_mesh_coordinates(ds: xr.Dataset):
             break
 
     if lon is None or lat is None:
-        raise KeyError(f"Could not locate 1D coordinate variables for mesh nodes in: {list(ds.keys())}")
+        raise KeyError(
+            f"Could not locate 1D coordinate variables for mesh nodes in: {list(ds.keys())}"
+        )
 
     lon = lon.flatten()
     lat = lat.flatten()
@@ -81,7 +82,17 @@ def safe_tricontourf(ax, lon, lat, data_sub, levels=15, cmap="viridis", title_st
     valid_mask = np.isfinite(z_flat) & np.isfinite(lon_flat) & np.isfinite(lat_flat)
 
     if not np.any(valid_mask):
-        ax.text(0.5, 0.5, "ALL-NAN SLICE", ha="center", va="center", transform=ax.transAxes, color="red", fontsize=9, weight="bold")
+        ax.text(
+            0.5,
+            0.5,
+            "ALL-NAN SLICE",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+            color="red",
+            fontsize=9,
+            weight="bold",
+        )
         ax.set_title(title_str, fontsize=8)
         return None
 
@@ -91,7 +102,16 @@ def safe_tricontourf(ax, lon, lat, data_sub, levels=15, cmap="viridis", title_st
 
     # Need at least 3 distinct non-collinear points for Delaunay triangulation
     if len(z_clean) < 3:
-        ax.text(0.5, 0.5, "< 3 VALID POINTS", ha="center", va="center", transform=ax.transAxes, color="orange", fontsize=8)
+        ax.text(
+            0.5,
+            0.5,
+            "< 3 VALID POINTS",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+            color="orange",
+            fontsize=8,
+        )
         ax.set_title(title_str, fontsize=8)
         return None
 
@@ -106,11 +126,22 @@ def safe_tricontourf(ax, lon, lat, data_sub, levels=15, cmap="viridis", title_st
     # 3. Create triangulation and plot
     try:
         triang = tri.Triangulation(lon_clean, lat_clean)
-        cf = ax.tricontourf(triang, z_clean, levels=lev_bounds, cmap=cmap, extend="both")
+        cf = ax.tricontourf(
+            triang, z_clean, levels=lev_bounds, cmap=cmap, extend="both"
+        )
         ax.set_title(title_str, fontsize=8)
         return cf
     except Exception as err:
-        ax.text(0.5, 0.5, f"Triangulation Error:\n{type(err).__name__}", ha="center", va="center", transform=ax.transAxes, color="red", fontsize=7)
+        ax.text(
+            0.5,
+            0.5,
+            f"Triangulation Error:\n{type(err).__name__}",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+            color="red",
+            fontsize=7,
+        )
         ax.set_title(title_str, fontsize=8)
         return None
 
@@ -130,7 +161,11 @@ def plot_analysis_matrix(nc_path: str, output_path: str):
     num_nodes = len(lon)
 
     # Identify target variables to display
-    plot_vars = [v for v in ["ln_t_icosahedral", "ln_p_icosahedral", "ln_rho_icosahedral"] if v in ds.data_vars]
+    plot_vars = [
+        v
+        for v in ["ln_t_icosahedral", "ln_p_icosahedral", "ln_rho_icosahedral"]
+        if v in ds.data_vars
+    ]
     if not plot_vars:
         plot_vars = [v for v in ds.data_vars if ds[v].ndim >= 2][:3]
 
@@ -152,7 +187,12 @@ def plot_analysis_matrix(nc_path: str, output_path: str):
 
     print(f"[AIDA PLOT] Generating {num_rows}x{num_cols} matrix visualization...")
     fig, axes = plt.subplots(
-        num_rows, num_cols, figsize=(4 * num_cols, 2.5 * num_rows), sharex=True, sharey=True, squeeze=False
+        num_rows,
+        num_cols,
+        figsize=(4 * num_cols, 2.5 * num_rows),
+        sharex=True,
+        sharey=True,
+        squeeze=False,
     )
 
     for r, l_idx in enumerate(level_indices):
@@ -175,7 +215,9 @@ def plot_analysis_matrix(nc_path: str, output_path: str):
                 slice_data = field_data.flatten()
 
             title = f"{var_name} (L={l_idx})"
-            cf = safe_tricontourf(ax, lon, lat, slice_data, levels=15, cmap="viridis", title_str=title)
+            cf = safe_tricontourf(
+                ax, lon, lat, slice_data, levels=15, cmap="viridis", title_str=title
+            )
 
             if cf is not None:
                 plt.colorbar(cf, ax=ax, orientation="vertical", pad=0.02, aspect=12)
@@ -188,7 +230,11 @@ def plot_analysis_matrix(nc_path: str, output_path: str):
             if c == 0:
                 ax.set_ylabel(f"L{l_idx}\nLatitude")
 
-    plt.suptitle(f"AIDA GNN Cycling State Field Matrix\nFile: {Path(nc_path).name}", fontsize=12, y=0.98)
+    plt.suptitle(
+        f"AIDA GNN Cycling State Field Matrix\nFile: {Path(nc_path).name}",
+        fontsize=12,
+        y=0.98,
+    )
     plt.tight_layout(rect=[0, 0, 1, 0.96])
 
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
@@ -199,9 +245,21 @@ def plot_analysis_matrix(nc_path: str, output_path: str):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="AIDA 3D-Var Matrix Triangulation Plotter")
-    parser.add_argument("--input", type=str, default="output/global_icosahedral_m4.20250106.t06z.1p00.anal.nc", help="Input analysis NetCDF path")
-    parser.add_argument("--output", type=str, default="output/aida_3dvar_matrix.png", help="Output PNG file path")
+    parser = argparse.ArgumentParser(
+        description="AIDA 3D-Var Matrix Triangulation Plotter"
+    )
+    parser.add_argument(
+        "--input",
+        type=str,
+        default="output/global_icosahedral_m4.20250106.t06z.1p00.anal.nc",
+        help="Input analysis NetCDF path",
+    )
+    parser.add_argument(
+        "--output",
+        type=str,
+        default="output/aida_3dvar_matrix.png",
+        help="Output PNG file path",
+    )
     args = parser.parse_args()
 
     plot_analysis_matrix(args.input, args.output)

@@ -11,25 +11,25 @@ import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
 
-GSRCSR_PEAK_ALTITUDES_M = np.array([
-    9000.0, 6000.0, 4000.0, 10500.0, 100.0, 100.0, 500.0
-], dtype=np.float32)
+GSRCSR_PEAK_ALTITUDES_M = np.array(
+    [9000.0, 6000.0, 4000.0, 10500.0, 100.0, 100.0, 500.0], dtype=np.float32
+)
 
-GSRCSR_SIGMA_HEIGHTS_M = np.array([
-    2600.0, 2200.0, 1800.0, 2800.0, 1000.0, 1000.0, 1400.0
-], dtype=np.float32)
+GSRCSR_SIGMA_HEIGHTS_M = np.array(
+    [2600.0, 2200.0, 1800.0, 2800.0, 1000.0, 1000.0, 1400.0], dtype=np.float32
+)
 
-GSRCSR_PEAK_P_PA = np.array([
-    32000.0, 48000.0, 62000.0, 25000.0, 100000.0, 100000.0, 95000.0
-], dtype=np.float32)
+GSRCSR_PEAK_P_PA = np.array(
+    [32000.0, 48000.0, 62000.0, 25000.0, 100000.0, 100000.0, 95000.0], dtype=np.float32
+)
 
-GSRCSR_SIGMA_LN_P = np.array([
-    0.45, 0.45, 0.40, 0.35, 0.25, 0.25, 0.30
-], dtype=np.float32)
+GSRCSR_SIGMA_LN_P = np.array(
+    [0.45, 0.45, 0.40, 0.35, 0.25, 0.25, 0.30], dtype=np.float32
+)
 
-GSRCSR_CHAN_ERRORS = np.array([
-    1.10, 1.00, 0.90, 1.20, 0.95, 0.95, 1.10
-], dtype=np.float32)
+GSRCSR_CHAN_ERRORS = np.array(
+    [1.10, 1.00, 0.90, 1.20, 0.95, 0.95, 1.10], dtype=np.float32
+)
 
 
 class DifferentiableGSRCSROperator(nn.Module):
@@ -44,7 +44,9 @@ class DifferentiableGSRCSROperator(nn.Module):
         self.register_buffer("sigma_ln_p", torch.from_numpy(GSRCSR_SIGMA_LN_P))
         self.register_buffer("obs_errors", torch.from_numpy(GSRCSR_CHAN_ERRORS))
 
-    def forward(self, temp_k: torch.Tensor, press_pa: torch.Tensor, h_3d: torch.Tensor = None) -> torch.Tensor:
+    def forward(
+        self, temp_k: torch.Tensor, press_pa: torch.Tensor, h_3d: torch.Tensor = None
+    ) -> torch.Tensor:
         if h_3d is not None:
             h_exp = h_3d.unsqueeze(1)
             peak_z = self.peak_z.view(1, self.num_channels, 1, 1)

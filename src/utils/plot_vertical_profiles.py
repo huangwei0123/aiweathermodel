@@ -22,47 +22,61 @@ def plot_vertical_metrics(csv_path: str, output_dir: str):
     df = pd.read_csv(csv_path)
 
     # Variables to plot
-    variables = df['Variable'].unique()
+    variables = df["Variable"].unique()
     os.makedirs(output_dir, exist_ok=True)
 
     # Set up Matplotlib style
-    plt.style.use('seaborn-v0_8-whitegrid' if 'seaborn-v0_8-whitegrid' in plt.style.available else 'default')
-    
+    plt.style.use(
+        "seaborn-v0_8-whitegrid"
+        if "seaborn-v0_8-whitegrid" in plt.style.available
+        else "default"
+    )
+
     # -------------------------------------------------------------------------
     # Plot 1: Combined Vertical Profiles (3 Subplots per Variable)
     # -------------------------------------------------------------------------
     for var in variables:
-        df_var = df[df['Variable'] == var].sort_values(by='Level', ascending=True)
+        df_var = df[df["Variable"] == var].sort_values(by="Level", ascending=True)
 
-        levels = df_var['Level'].values
-        rmse = df_var['RMSE'].values
-        bias = df_var['BIAS'].values
-        acc = df_var['ACC'].values
+        levels = df_var["Level"].values
+        rmse = df_var["RMSE"].values
+        bias = df_var["BIAS"].values
+        acc = df_var["ACC"].values
 
         fig, axes = plt.subplots(1, 3, figsize=(15, 7), sharey=True)
-        fig.suptitle(f"AIDA Analysis Vertical Profiles — Variable: [{var.upper()}]", fontsize=14, fontweight='bold')
+        fig.suptitle(
+            f"AIDA Analysis Vertical Profiles — Variable: [{var.upper()}]",
+            fontsize=14,
+            fontweight="bold",
+        )
 
         # 1. RMSE Profile
-        axes[0].plot(rmse, levels, marker='o', linewidth=2, color='tab:blue', label='RMSE')
+        axes[0].plot(
+            rmse, levels, marker="o", linewidth=2, color="tab:blue", label="RMSE"
+        )
         axes[0].set_title("Root Mean Square Error (RMSE)", fontsize=11)
         axes[0].set_xlabel(f"RMSE ({get_units(var)})")
         axes[0].set_ylabel("Level Height (m)")
-        axes[0].grid(True, linestyle='--', alpha=0.6)
+        axes[0].grid(True, linestyle="--", alpha=0.6)
 
         # 2. BIAS Profile
-        axes[1].plot(bias, levels, marker='s', linewidth=2, color='tab:red', label='BIAS')
-        axes[1].axvline(0.0, color='black', linestyle=':', alpha=0.7)
+        axes[1].plot(
+            bias, levels, marker="s", linewidth=2, color="tab:red", label="BIAS"
+        )
+        axes[1].axvline(0.0, color="black", linestyle=":", alpha=0.7)
         axes[1].set_title("Mean Bias (Analysis - Reference)", fontsize=11)
         axes[1].set_xlabel(f"Bias ({get_units(var)})")
-        axes[1].grid(True, linestyle='--', alpha=0.6)
+        axes[1].grid(True, linestyle="--", alpha=0.6)
 
         # 3. ACC Profile
-        axes[2].plot(acc, levels, marker='^', linewidth=2, color='tab:green', label='ACC')
-        axes[2].axvline(1.0, color='black', linestyle=':', alpha=0.7)
+        axes[2].plot(
+            acc, levels, marker="^", linewidth=2, color="tab:green", label="ACC"
+        )
+        axes[2].axvline(1.0, color="black", linestyle=":", alpha=0.7)
         axes[2].set_title("Anomaly Correlation Coefficient (ACC)", fontsize=11)
         axes[2].set_xlabel("ACC")
         axes[2].set_xlim(-0.05, 1.05)
-        axes[2].grid(True, linestyle='--', alpha=0.6)
+        axes[2].grid(True, linestyle="--", alpha=0.6)
 
         plt.tight_layout()
         out_single_path = os.path.join(output_dir, f"vertical_profile_{var}.png")
@@ -75,35 +89,50 @@ def plot_vertical_metrics(csv_path: str, output_dir: str):
     # Plot 2: Summary Dashboard (All Variables ACC and Normalized RMSE)
     # -------------------------------------------------------------------------
     fig, axes = plt.subplots(1, 2, figsize=(14, 8), sharey=True)
-    fig.suptitle("AIDA Summary Vertical Profiles Across All State Variables", fontsize=16, fontweight='bold')
+    fig.suptitle(
+        "AIDA Summary Vertical Profiles Across All State Variables",
+        fontsize=16,
+        fontweight="bold",
+    )
 
     colors = plt.cm.tab10(np.linspace(0, 1, len(variables)))
 
     for idx, var in enumerate(variables):
-        df_var = df[df['Variable'] == var].sort_values(by='Level', ascending=True)
-        levels = df_var['Level'].values
-        acc = df_var['ACC'].values
-        rel_diff = df_var['RelDiff (%)'].values
+        df_var = df[df["Variable"] == var].sort_values(by="Level", ascending=True)
+        levels = df_var["Level"].values
+        acc = df_var["ACC"].values
+        rel_diff = df_var["RelDiff (%)"].values
 
         # Left Panel: ACC across all variables
-        axes[0].plot(acc, levels, marker='o', label=var.upper(), color=colors[idx], linewidth=2)
+        axes[0].plot(
+            acc, levels, marker="o", label=var.upper(), color=colors[idx], linewidth=2
+        )
 
         # Right Panel: Relative RMSE Diff (%)
-        axes[1].plot(rel_diff, levels, marker='s', label=var.upper(), color=colors[idx], linewidth=2)
+        axes[1].plot(
+            rel_diff,
+            levels,
+            marker="s",
+            label=var.upper(),
+            color=colors[idx],
+            linewidth=2,
+        )
 
     axes[0].set_title("Anomaly Correlation Coefficient (ACC)", fontsize=12)
     axes[0].set_xlabel("ACC Score")
     axes[0].set_ylabel("Level Height (m)")
     axes[0].set_xlim(-0.05, 1.05)
-    axes[0].axvline(1.0, color='gray', linestyle='--')
-    axes[0].grid(True, linestyle='--', alpha=0.6)
-    axes[0].legend(loc='lower left')
+    axes[0].axvline(1.0, color="gray", linestyle="--")
+    axes[0].grid(True, linestyle="--", alpha=0.6)
+    axes[0].legend(loc="lower left")
 
     axes[1].set_title("Relative Error / Normalized RMSE (%)", fontsize=12)
     axes[1].set_xlabel("Relative Diff (%)")
-    axes[1].grid(True, linestyle='--', alpha=0.6)
-    axes[1].set_xscale('log')  # Log scale to accommodate small q vs large p relative diffs
-    axes[1].legend(loc='lower right')
+    axes[1].grid(True, linestyle="--", alpha=0.6)
+    axes[1].set_xscale(
+        "log"
+    )  # Log scale to accommodate small q vs large p relative diffs
+    axes[1].legend(loc="lower right")
 
     plt.tight_layout()
     summary_path = os.path.join(output_dir, "vertical_profiles_summary_dashboard.png")
@@ -115,28 +144,32 @@ def plot_vertical_metrics(csv_path: str, output_dir: str):
 def get_units(var: str) -> str:
     """Helper to return variable physical units."""
     units_map = {
-        't': 'K',
-        'u': 'm/s',
-        'v': 'm/s',
-        'w': 'm/s',
-        'q': 'kg/kg',
-        'p': 'Pa',
-        'rho': 'kg/m³'
+        "t": "K",
+        "u": "m/s",
+        "v": "m/s",
+        "w": "m/s",
+        "q": "kg/kg",
+        "p": "Pa",
+        "rho": "kg/m³",
     }
-    return units_map.get(var.lower(), 'units')
+    return units_map.get(var.lower(), "units")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Plot Vertical Metric Profiles from Verification CSV")
-    parser.add_argument(
-        "-i", "--csv",
-        default="output/verification_levels.t06z.csv",
-        help="Path to level-by-level verification CSV file"
+    parser = argparse.ArgumentParser(
+        description="Plot Vertical Metric Profiles from Verification CSV"
     )
     parser.add_argument(
-        "-o", "--outdir",
+        "-i",
+        "--csv",
+        default="output/verification_levels.t06z.csv",
+        help="Path to level-by-level verification CSV file",
+    )
+    parser.add_argument(
+        "-o",
+        "--outdir",
         default="output/plots/profiles",
-        help="Output directory for generated plots"
+        help="Output directory for generated plots",
     )
     args = parser.parse_args()
 

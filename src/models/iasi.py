@@ -21,7 +21,9 @@ class DifferentiableIASIOperator(nn.Module):
         peak_z_arr = np.linspace(100.0, 45000.0, self.num_channels, dtype=np.float32)
         sigma_z_arr = np.linspace(1200.0, 4800.0, self.num_channels, dtype=np.float32)
 
-        peak_p_arr = np.logspace(np.log10(100000.0), np.log10(100.0), self.num_channels, dtype=np.float32)
+        peak_p_arr = np.logspace(
+            np.log10(100000.0), np.log10(100.0), self.num_channels, dtype=np.float32
+        )
         sigma_p_arr = np.full(self.num_channels, 0.35, dtype=np.float32)
         errors_arr = np.linspace(0.8, 1.8, self.num_channels, dtype=np.float32)
 
@@ -31,7 +33,9 @@ class DifferentiableIASIOperator(nn.Module):
         self.register_buffer("sigma_ln_p", torch.from_numpy(sigma_p_arr))
         self.register_buffer("obs_errors", torch.from_numpy(errors_arr))
 
-    def forward(self, temp_k: torch.Tensor, press_pa: torch.Tensor, h_3d: torch.Tensor = None) -> torch.Tensor:
+    def forward(
+        self, temp_k: torch.Tensor, press_pa: torch.Tensor, h_3d: torch.Tensor = None
+    ) -> torch.Tensor:
         """
         Args:
             temp_k: [Batch, Levels=32, Nodes]

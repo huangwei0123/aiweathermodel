@@ -25,7 +25,7 @@ def convert_markdown(
     input_md_path: str,
     output_docx_path: str = None,
     output_pdf_path: str = None,
-    pdf_engine: str = "weasyprint"
+    pdf_engine: str = "weasyprint",
 ):
     """
     Converts Markdown files containing LaTeX math equations to DOCX and PDF.
@@ -50,7 +50,7 @@ def convert_markdown(
             source_file=str(input_path),
             to="docx",
             outputfile=str(output_docx_path),
-            extra_args=extra_args
+            extra_args=extra_args,
         )
         print(f"[SUCCESS] Created DOCX: {output_docx_path}")
     except Exception as e:
@@ -58,11 +58,13 @@ def convert_markdown(
 
     # --- 2. Convert to PDF ---
     print(f"[CONVERTING] -> {output_pdf_path} using engine '{pdf_engine}' ...")
-    
+
     # Verify if chosen PDF engine exists in environment
     if not shutil.which(pdf_engine):
         print(f"[WARNING] PDF engine '{pdf_engine}' not found in PATH.")
-        print(f"  Fix: Run 'pip install weasyprint' or 'conda install -c conda-forge xelatex'")
+        print(
+            "  Fix: Run 'pip install weasyprint' or 'conda install -c conda-forge xelatex'"
+        )
         return
 
     pdf_extra_args = extra_args + [f"--pdf-engine={pdf_engine}"]
@@ -71,7 +73,7 @@ def convert_markdown(
             source_file=str(input_path),
             to="pdf",
             outputfile=str(output_pdf_path),
-            extra_args=pdf_extra_args
+            extra_args=pdf_extra_args,
         )
         print(f"[SUCCESS] Created PDF: {output_pdf_path}")
     except Exception as e:

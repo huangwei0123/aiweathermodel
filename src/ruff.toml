@@ -1,0 +1,13 @@
+# Lint/format configuration (https://docs.astral.sh/ruff/)
+# Run:  ruff check .   and   ruff format .
+line-length = 88  # formatter wraps code to 88 columns (Black style)
+target-version = "py39"
+extend-exclude = ["*.md"]  # do not touch code snippets in docs
+
+[lint]
+# E/W: pycodestyle (PEP 8), F: pyflakes
+select = ["E", "W", "F"]
+
+[lint.pycodestyle]
+# Allow long log messages, docstrings and comments the formatter cannot wrap
+max-line-length = 120

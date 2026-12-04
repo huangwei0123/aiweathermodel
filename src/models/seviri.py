@@ -10,25 +10,26 @@ import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
 
-SEVIRI_PEAK_ALTITUDES_M = np.array([
-    100.0, 8000.0, 4800.0, 100.0, 100.0, 100.0, 500.0, 3000.0
-], dtype=np.float32)
+SEVIRI_PEAK_ALTITUDES_M = np.array(
+    [100.0, 8000.0, 4800.0, 100.0, 100.0, 100.0, 500.0, 3000.0], dtype=np.float32
+)
 
-SEVIRI_SIGMA_HEIGHTS_M = np.array([
-    1200.0, 2500.0, 2200.0, 1000.0, 1000.0, 1000.0, 1500.0, 2000.0
-], dtype=np.float32)
+SEVIRI_SIGMA_HEIGHTS_M = np.array(
+    [1200.0, 2500.0, 2200.0, 1000.0, 1000.0, 1000.0, 1500.0, 2000.0], dtype=np.float32
+)
 
-SEVIRI_PEAK_P_PA = np.array([
-    100000.0, 35000.0, 55000.0, 100000.0, 100000.0, 100000.0, 95000.0, 70000.0
-], dtype=np.float32)
+SEVIRI_PEAK_P_PA = np.array(
+    [100000.0, 35000.0, 55000.0, 100000.0, 100000.0, 100000.0, 95000.0, 70000.0],
+    dtype=np.float32,
+)
 
-SEVIRI_SIGMA_LN_P = np.array([
-    0.30, 0.45, 0.45, 0.25, 0.25, 0.25, 0.35, 0.40
-], dtype=np.float32)
+SEVIRI_SIGMA_LN_P = np.array(
+    [0.30, 0.45, 0.45, 0.25, 0.25, 0.25, 0.35, 0.40], dtype=np.float32
+)
 
-SEVIRI_CHAN_ERRORS = np.array([
-    1.50, 1.20, 1.00, 1.10, 1.00, 1.10, 1.30, 1.60
-], dtype=np.float32)
+SEVIRI_CHAN_ERRORS = np.array(
+    [1.50, 1.20, 1.00, 1.10, 1.00, 1.10, 1.30, 1.60], dtype=np.float32
+)
 
 
 class DifferentiableSEVIRIOperator(nn.Module):
@@ -43,7 +44,9 @@ class DifferentiableSEVIRIOperator(nn.Module):
         self.register_buffer("sigma_ln_p", torch.from_numpy(SEVIRI_SIGMA_LN_P))
         self.register_buffer("obs_errors", torch.from_numpy(SEVIRI_CHAN_ERRORS))
 
-    def forward(self, temp_k: torch.Tensor, press_pa: torch.Tensor, h_3d: torch.Tensor = None) -> torch.Tensor:
+    def forward(
+        self, temp_k: torch.Tensor, press_pa: torch.Tensor, h_3d: torch.Tensor = None
+    ) -> torch.Tensor:
         """
         Args:
             temp_k: [Batch, Levels=32, Nodes]
