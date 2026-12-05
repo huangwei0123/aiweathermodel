@@ -10,10 +10,11 @@
 
 set -x
 
+# shellcheck source=/dev/null
 source /scratch4/NAGAPE/epic/Wei.Huang/src/starviewerdataassimilation/svg.env
 
 # cd /scratch4/NAGAPE/epic/Wei.Huang/src/starviewerweathermodel/data
-cd /scratch5/purged/Wei.Huang/src/starviewerweathermodel/data
+cd /scratch5/purged/Wei.Huang/src/starviewerweathermodel/data || exit 1
 
 python pack_icosahedral_zarr.py \
   -i "icosahedral-grid/icosahedral_logstate_m6.202*.nc" \

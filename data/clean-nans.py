@@ -1,7 +1,8 @@
-import os
-import glob
 import argparse
+import glob
+import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
+
 import xarray as xr
 
 # 1. Configuration Defaults
@@ -43,7 +44,9 @@ def process_file(file_path: str, output_dir: str) -> str:
 
         # 3. Handle file system moves/deletes after file lock is released
         if nan_found:
-            nan_summary = ", ".join([f"{var}: {count}" for var, count in variables_with_nans])
+            nan_summary = ", ".join(
+                [f"{var}: {count}" for var, count in variables_with_nans]
+            )
             os.remove(file_path)
             return f"⚠️ {filename} (NaNs found -> [{nan_summary}] -> Cleaned and saved)"
         else:
@@ -57,22 +60,25 @@ def process_file(file_path: str, output_dir: str) -> str:
 def main():
     parser = argparse.ArgumentParser(description="Clean NetCDF files concurrently.")
     parser.add_argument(
-        "-i", "--input_dir",
+        "-i",
+        "--input_dir",
         type=str,
         default=INPUT_DIR,
-        help=f"Input directory path (default: {INPUT_DIR})"
+        help=f"Input directory path (default: {INPUT_DIR})",
     )
     parser.add_argument(
-        "-o", "--output_dir",
+        "-o",
+        "--output_dir",
         type=str,
         default=OUTPUT_DIR,
-        help=f"Output directory path (default: {OUTPUT_DIR})"
+        help=f"Output directory path (default: {OUTPUT_DIR})",
     )
     parser.add_argument(
-        "-w", "--max_workers",
+        "-w",
+        "--max_workers",
         type=int,
         default=8,
-        help="Number of concurrent worker tasks (e.g. 4, 8, 16. Default: 8)"
+        help="Number of concurrent worker tasks (e.g. 4, 8, 16. Default: 8)",
     )
     args = parser.parse_args()
 
@@ -86,7 +92,9 @@ def main():
         return
 
     total_files = len(file_paths)
-    print(f"🔍 Found {total_files} files to process in parallel using {args.max_workers} workers.\n")
+    print(
+        f"🔍 Found {total_files} files to process in parallel using {args.max_workers} workers.\n"
+    )
 
     completed = 0
     with ProcessPoolExecutor(max_workers=args.max_workers) as executor:

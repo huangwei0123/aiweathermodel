@@ -10,6 +10,7 @@ import argparse
 import glob
 import os
 import sys
+
 import numpy as np
 import xarray as xr
 
@@ -33,7 +34,7 @@ def check_file(filepath: str, verbose: bool = False) -> tuple[int, dict]:
 
     for var_name in ds.data_vars:
         data = ds[var_name].values
-        
+
         # Count NaNs and Infs
         n_nan = int(np.isnan(data).sum())
         n_inf = int(np.isinf(data).sum())
@@ -54,7 +55,7 @@ def check_file(filepath: str, verbose: bool = False) -> tuple[int, dict]:
     ds.close()
 
     if total_nans == 0:
-        print(f"  └─ File Status: ✅ PASSED (0 NaNs/Infs found)")
+        print("  └─ File Status: ✅ PASSED (0 NaNs/Infs found)")
     else:
         print(f"  └─ File Status: ❌ FAILED ({total_nans} total NaNs/Infs found!)")
 
@@ -62,11 +63,23 @@ def check_file(filepath: str, verbose: bool = False) -> tuple[int, dict]:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Audit newly generated NetCDF files for NaNs and Infs.")
+    parser = argparse.ArgumentParser(
+        description="Audit newly generated NetCDF files for NaNs and Infs."
+    )
     parser.add_argument("-i", "--input", help="Single NetCDF file path")
     parser.add_argument("-d", "--dir", help="Directory containing NetCDF files")
-    parser.add_argument("-p", "--pattern", default="*.nc", help="File matching pattern (default: '*.nc')")
-    parser.add_argument("-v", "--verbose", action="store_true", help="Print status for clean variables as well")
+    parser.add_argument(
+        "-p",
+        "--pattern",
+        default="*.nc",
+        help="File matching pattern (default: '*.nc')",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Print status for clean variables as well",
+    )
 
     args = parser.parse_args()
 
@@ -80,7 +93,9 @@ def main():
         files_to_check = sorted(glob.glob(os.path.join(args.dir, args.pattern)))
         if not files_to_check:
             # Try recursive search if glob pattern didn't catch subdirectories
-            files_to_check = sorted(glob.glob(os.path.join(args.dir, "**", args.pattern), recursive=True))
+            files_to_check = sorted(
+                glob.glob(os.path.join(args.dir, "**", args.pattern), recursive=True)
+            )
 
     if not files_to_check:
         print(f"[ERROR] No NetCDF files found matching pattern '{args.pattern}'")
@@ -106,7 +121,9 @@ def main():
     print(f" Corrupted Files     : {corrupted_files}")
 
     if corrupted_files > 0:
-        print("\n❌ RESULT: NaNs detected! Do NOT proceed to Zarr packing until files are fixed.")
+        print(
+            "\n❌ RESULT: NaNs detected! Do NOT proceed to Zarr packing until files are fixed."
+        )
         sys.exit(1)
     else:
         print("\n✅ RESULT: All files are completely clean! Ready for Zarr packing.")

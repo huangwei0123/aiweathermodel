@@ -1,19 +1,24 @@
 #!/usr/bin/env python
 import argparse
 import os
-import torch
-import numpy as np
-import xarray as xr
+
 import matplotlib.pyplot as plt
+import numpy as np
+import torch
+import xarray as xr
 
 
-def verify_boundary_edges(edge_index_path: str, mesh_nc_path: str, lon_threshold: float = 300.0):
+def verify_boundary_edges(
+    edge_index_path: str, mesh_nc_path: str, lon_threshold: float = 300.0
+):
     """
-    Identifies and plots edges that cross between the easternmost (e.g., >300°) 
+    Identifies and plots edges that cross between the easternmost (e.g., >300°)
     and westernmost (e.g., <60°) longitudes on the icosahedral grid.
     """
     if not os.path.exists(edge_index_path) or not os.path.exists(mesh_nc_path):
-        raise FileNotFoundError(f"Missing input files:\n  - {edge_index_path}\n  - {mesh_nc_path}")
+        raise FileNotFoundError(
+            f"Missing input files:\n  - {edge_index_path}\n  - {mesh_nc_path}"
+        )
 
     # 1. Load graph edges and coordinate positions
     print(f"[LOADING] Graph topology: {edge_index_path}")
@@ -23,7 +28,7 @@ def verify_boundary_edges(edge_index_path: str, mesh_nc_path: str, lon_threshold
     ds_mesh = xr.open_dataset(mesh_nc_path)
     lats = ds_mesh["latitude"].values
     lons = ds_mesh["longitude"].values  # Expected in [0, 360] range
-    
+
     src_nodes = edge_index[0]
     dst_nodes = edge_index[1]
 
@@ -37,36 +42,45 @@ def verify_boundary_edges(edge_index_path: str, mesh_nc_path: str, lon_threshold
     crossing_mask = lon_diff > lon_threshold
 
     crossing_count = np.sum(crossing_mask)
-    print(f"\n==================================================")
+    print("\n==================================================")
     print(f" Total Nodes             : {len(lats):,}")
     print(f" Total Directed Edges    : {edge_index.shape[1]:,}")
     print(f" Boundary-Crossing Edges : {crossing_count:,}")
-    print(f"==================================================\n")
+    print("==================================================\n")
 
     if crossing_count == 0:
-        print("❌ WARNING: No boundary-crossing edges detected! The 0/360 seam is unconnected.")
+        print(
+            "❌ WARNING: No boundary-crossing edges detected! The 0/360 seam is unconnected."
+        )
     else:
         print("✅ SUCCESS: Boundary connections found bridging 0° and 360°!")
 
     # 4. Plotting
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 7), subplot_kw={'projection': None})
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(16, 7), subplot_kw={"projection": None}
+    )
 
     # --- Plot 1: Global View (Highlighting Crossing Edges in Red) ---
     ax1.scatter(lons, lats, c="gray", s=8, alpha=0.5, label="Nodes")
 
     # Draw regular intra-domain edges (subsampled for readability)
     non_crossing_idx = np.where(~crossing_mask)[0]
-    subsample = non_crossing_idx[::max(1, len(non_crossing_idx) // 3000)]
+    subsample = non_crossing_idx[:: max(1, len(non_crossing_idx) // 3000)]
     for idx in subsample:
-        ax1.plot([src_lons[idx], dst_lons[idx]], [src_lats[idx], dst_lats[idx]], 
-                 c="lightgray", lw=0.5, alpha=0.4)
+        ax1.plot(
+            [src_lons[idx], dst_lons[idx]],
+            [src_lats[idx], dst_lats[idx]],
+            c="lightgray",
+            lw=0.5,
+            alpha=0.4,
+        )
 
     # Draw all seam-crossing edges in bold red (wrapping longitudes for visual continuity)
     crossing_indices = np.where(crossing_mask)[0]
     for idx in crossing_indices:
         x0, x1 = src_lons[idx], dst_lons[idx]
         y0, y1 = src_lats[idx], dst_lats[idx]
-        
+
         # Shift longitudes > 180 to negative range for seamless visual rendering on the plot
         x0_plot = x0 - 360 if x0 > 180 else x0
         x1_plot = x1 - 360 if x1 > 180 else x1
@@ -78,8 +92,8 @@ def verify_boundary_edges(edge_index_path: str, mesh_nc_path: str, lon_threshold
     ax1.grid(True, linestyle="--", alpha=0.5)
 
     # --- Plot 2: Polar Orthographic Projection View ---
-    ax2 = fig.add_subplot(1, 2, 2, projection='polar')
-    
+    ax2 = fig.add_subplot(1, 2, 2, projection="polar")
+
     # Convert lat/lon to polar radians for viewing top-down over North Pole
     lons_rad = np.radians(lons)
     r_coords = 90 - lats  # Co-latitude (0 at pole, 90 at equator)
@@ -104,9 +118,21 @@ def verify_boundary_edges(edge_index_path: str, mesh_nc_path: str, lon_threshold
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify 0/360 boundary connectivity on icosahedral PyG edge_index tensors.")
-    parser.add_argument("-e", "--edge_file", default="graph-grid/edge_index_m6.pt", help="Path to edge_index_m*.pt")
-    parser.add_argument("-m", "--mesh_file", default="graph-grid/global_icosahedral_mesh_m6.nc", help="Path to global_icosahedral_mesh_m*.nc")
+    parser = argparse.ArgumentParser(
+        description="Verify 0/360 boundary connectivity on icosahedral PyG edge_index tensors."
+    )
+    parser.add_argument(
+        "-e",
+        "--edge_file",
+        default="graph-grid/edge_index_m6.pt",
+        help="Path to edge_index_m*.pt",
+    )
+    parser.add_argument(
+        "-m",
+        "--mesh_file",
+        default="graph-grid/global_icosahedral_mesh_m6.nc",
+        help="Path to global_icosahedral_mesh_m*.nc",
+    )
     args = parser.parse_args()
 
     verify_boundary_edges(args.edge_file, args.mesh_file)

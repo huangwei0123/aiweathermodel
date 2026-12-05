@@ -11,7 +11,8 @@
 set -x
 
 #cd /scratch3/NAGAPE/epic/Wei.Huang/src/starviewerdataassimilation/data
-cd /scratch5/purged/Wei.Huang/src/starviewerdataassimilation/data
+cd /scratch5/purged/Wei.Huang/src/starviewerdataassimilation/data || exit 1
+# shellcheck source=/dev/null
 source ../svg.env
 
 #python fetch_nnja_obs.py
