@@ -1,15 +1,18 @@
 import argparse
 import os
+
 import numpy as np
 import torch
 import xarray as xr
 from scipy.spatial import cKDTree
+
 
 class IcosahedralMeshGenerator:
     """
     Constructs a recursively subdivided spherical icosahedral grid (Mk)
     matching the multi-mesh structure of Google GraphCast.
     """
+
     def __init__(self, subdivisions: int = 4, output_dir: str = "."):
         self.subdivisions = subdivisions
         self.output_dir = output_dir
@@ -17,33 +20,67 @@ class IcosahedralMeshGenerator:
     def _get_base_icosahedron(self):
         phi = (1 + np.sqrt(5)) / 2
 
-        vertices = np.array([
-            [-1,  phi,  0], [ 1,  phi,  0], [-1, -phi,  0], [ 1, -phi,  0],
-            [ 0, -1,  phi], [ 0,  1,  phi], [ 0, -1, -phi], [ 0,  1, -phi],
-            [ phi,  0, -1], [ phi,  0,  1], [-phi,  0, -1], [-phi,  0,  1]
-        ], dtype=np.float64)
+        vertices = np.array(
+            [
+                [-1, phi, 0],
+                [1, phi, 0],
+                [-1, -phi, 0],
+                [1, -phi, 0],
+                [0, -1, phi],
+                [0, 1, phi],
+                [0, -1, -phi],
+                [0, 1, -phi],
+                [phi, 0, -1],
+                [phi, 0, 1],
+                [-phi, 0, -1],
+                [-phi, 0, 1],
+            ],
+            dtype=np.float64,
+        )
 
         vertices /= np.linalg.norm(vertices, axis=1, keepdims=True)
 
-        faces = np.array([
-            [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
-            [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
-            [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
-            [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]
-        ], dtype=np.int32)
+        faces = np.array(
+            [
+                [0, 11, 5],
+                [0, 5, 1],
+                [0, 1, 7],
+                [0, 7, 10],
+                [0, 10, 11],
+                [1, 5, 9],
+                [5, 11, 4],
+                [11, 10, 2],
+                [10, 7, 6],
+                [7, 1, 8],
+                [3, 9, 4],
+                [3, 4, 2],
+                [3, 2, 6],
+                [3, 6, 8],
+                [3, 8, 9],
+                [4, 9, 5],
+                [2, 4, 11],
+                [6, 2, 10],
+                [8, 6, 7],
+                [9, 8, 1],
+            ],
+            dtype=np.int32,
+        )
 
         return vertices, faces
 
     def subdivide(self) -> tuple:
-        print(f"[INIT] Constructing base M0 Icosahedron...")
+        print("[INIT] Constructing base M0 Icosahedron...")
         vertices, faces = self._get_base_icosahedron()
 
         for level in range(1, self.subdivisions + 1):
-            print(f"[SUBDIVIDE] Refining level M{level-1} -> M{level}...")
+            print(f"[SUBDIVIDE] Refining level M{level - 1} -> M{level}...")
             midpoint_cache = {}
             verts_list = vertices.tolist()
 
-            def get_midpoint(p1_idx, p2_idx):
+            # Bind this level's cache and vertex list explicitly (ruff B023).
+            def get_midpoint(
+                p1_idx, p2_idx, midpoint_cache=midpoint_cache, verts_list=verts_list
+            ):
                 edge = tuple(sorted((p1_idx, p2_idx)))
                 if edge in midpoint_cache:
                     return midpoint_cache[edge]
@@ -94,7 +131,9 @@ class IcosahedralMeshGenerator:
         # =================================================================
         # 1. COMPILE PYTORCH DIRECTED EDGES (FACE EDGES + 3D RADIUS EDGES)
         # =================================================================
-        print("[STAGE 1] Formatting directed graph edge connections in 3D Euclidean space...")
+        print(
+            "[STAGE 1] Formatting directed graph edge connections in 3D Euclidean space..."
+        )
         edges_src = []
         edges_dst = []
         for face in faces:
@@ -105,8 +144,8 @@ class IcosahedralMeshGenerator:
         # Add 3D Euclidean spatial KD-Tree query to close any geometric neighbor gaps
         tree = cKDTree(vertices)
         # Distance cutoff scales inversely with subdivision level
-        max_dist = 1.8 / (2 ** self.subdivisions)
-        pairs = tree.query_pairs(r=max_dist, output_type='set')
+        max_dist = 1.8 / (2**self.subdivisions)
+        pairs = tree.query_pairs(r=max_dist, output_type="set")
         for u, v in pairs:
             edges_src.extend([u, v])
             edges_dst.extend([v, u])
@@ -116,7 +155,9 @@ class IcosahedralMeshGenerator:
         edge_index = torch.from_numpy(unique_edges).long()
 
         os.makedirs(self.output_dir, exist_ok=True)
-        pt_path = os.path.join(self.output_dir, f"icosahedral_edge_index_m{self.subdivisions}.pt")
+        pt_path = os.path.join(
+            self.output_dir, f"icosahedral_edge_index_m{self.subdivisions}.pt"
+        )
         torch.save(edge_index, pt_path)
         print(f" -> Saved graph topology file to: {pt_path}")
 
@@ -134,8 +175,8 @@ class IcosahedralMeshGenerator:
                         "topology_dimension": 2,
                         "node_coordinates": "longitude latitude",
                         "face_node_connectivity": "face_nodes",
-                        "face_dimension": "face"
-                    }
+                        "face_dimension": "face",
+                    },
                 ),
                 "face_nodes": (
                     ["face", "three"],
@@ -143,39 +184,75 @@ class IcosahedralMeshGenerator:
                     {
                         "cf_role": "face_node_connectivity",
                         "start_index": 0,
-                        "long_name": "Indices of nodes defining each triangle face"
-                    }
+                        "long_name": "Indices of nodes defining each triangle face",
+                    },
                 ),
-                "longitude": (["node"], lons_360, {"units": "degrees_east", "standard_name": "longitude"}),
-                "latitude": (["node"], lats, {"units": "degrees_north", "standard_name": "latitude"}),
-                "x_cartesian": (["node"], x, {"units": "m", "long_name": "Cartesian Coordinate X"}),
-                "y_cartesian": (["node"], y, {"units": "m", "long_name": "Cartesian Coordinate Y"}),
-                "z_cartesian": (["node"], z, {"units": "m", "long_name": "Cartesian Coordinate Z"}),
+                "longitude": (
+                    ["node"],
+                    lons_360,
+                    {"units": "degrees_east", "standard_name": "longitude"},
+                ),
+                "latitude": (
+                    ["node"],
+                    lats,
+                    {"units": "degrees_north", "standard_name": "latitude"},
+                ),
+                "x_cartesian": (
+                    ["node"],
+                    x,
+                    {"units": "m", "long_name": "Cartesian Coordinate X"},
+                ),
+                "y_cartesian": (
+                    ["node"],
+                    y,
+                    {"units": "m", "long_name": "Cartesian Coordinate Y"},
+                ),
+                "z_cartesian": (
+                    ["node"],
+                    z,
+                    {"units": "m", "long_name": "Cartesian Coordinate Z"},
+                ),
             },
             coords={
                 "node": np.arange(num_nodes),
                 "face": np.arange(num_faces),
-                "three": np.arange(3)
+                "three": np.arange(3),
             },
             attrs={
                 "title": f"Global Spherical Icosahedral Grid (Level M{self.subdivisions})",
                 "conventions": "CF-1.8 UGRID-1.0",
-                "subdivision_level": self.subdivisions
-            }
+                "subdivision_level": self.subdivisions,
+            },
         )
 
-        nc_path = os.path.join(self.output_dir, f"global_icosahedral_mesh_m{self.subdivisions}.nc")
+        nc_path = os.path.join(
+            self.output_dir, f"global_icosahedral_mesh_m{self.subdivisions}.nc"
+        )
         ds_mesh.to_netcdf(nc_path, format="NETCDF4")
         print(f" -> Saved UGRID NetCDF file to: {nc_path}\n")
 
+
 def main():
-    parser = argparse.ArgumentParser(description="Create a recursively subdivided spherical icosahedral mesh (M_k).")
-    parser.add_argument("-k", "--subdivisions", type=int, default=4, help="Subdivision level k (default: 4, 2562 nodes)")
-    parser.add_argument("-o", "--output_dir", default=".", help="Target folder for computed files")
+    parser = argparse.ArgumentParser(
+        description="Create a recursively subdivided spherical icosahedral mesh (M_k)."
+    )
+    parser.add_argument(
+        "-k",
+        "--subdivisions",
+        type=int,
+        default=4,
+        help="Subdivision level k (default: 4, 2562 nodes)",
+    )
+    parser.add_argument(
+        "-o", "--output_dir", default=".", help="Target folder for computed files"
+    )
     args = parser.parse_args()
 
-    generator = IcosahedralMeshGenerator(subdivisions=args.subdivisions, output_dir=args.output_dir)
+    generator = IcosahedralMeshGenerator(
+        subdivisions=args.subdivisions, output_dir=args.output_dir
+    )
     generator.build_and_export()
+
 
 if __name__ == "__main__":
     main()

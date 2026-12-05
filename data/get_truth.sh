@@ -11,7 +11,7 @@
 set -x
 
 #cd /scratch4/NAGAPE/epic/Wei.Huang/src/starviewerweathermodel/data
-cd /scratch5/purged/Wei.Huang/src/starviewerweathermodel/data
+cd /scratch5/purged/Wei.Huang/src/starviewerweathermodel/data || exit 1
 
 totalyears=1
 startyear=2026
@@ -21,11 +21,13 @@ export fcst=f000
 
 # Activate your custom conda environment
 EAGLEhome=/scratch5/purged/Wei.Huang/src/EAGLE
-source ${EAGLEhome}/conda/etc/profile.d/conda.sh
+# shellcheck source=/dev/null
+source "${EAGLEhome}/conda/etc/profile.d/conda.sh"
 eval "$(mamba shell hook --shell bash)"
 mamba activate anemoi
 
 # Define the processing logic as a standard Bash function
+# shellcheck disable=SC2329  # invoked indirectly via xargs below
 process_hour() {
    local YYYY=$1
    local MM=$2
@@ -51,14 +53,14 @@ process_hour() {
 
 	 python interpolate_to_terrain_heights.py \
             --input "${tflnm}" \
-            --etopo ${datadir}/etopo/ETOPO_2022_v1_60s_N90W180_geoid.nc \
+            --etopo "${datadir}"/etopo/ETOPO_2022_v1_60s_N90W180_geoid.nc \
             --output "${ncflnm}"
 
-	 if [ ! -f ${ncflnm} ]; then
+	 if [ ! -f "${ncflnm}" ]; then
 	    echo "Error to generate: ${ncflnm}. stop"
 	    exit 1
 	 fi
-         rm -f "${tflnm}" ${tflnm}*.idx
+         rm -f "${tflnm}" "${tflnm}"*.idx
       fi
 
       # Run the icosahedral interpolation
@@ -66,7 +68,7 @@ process_hour() {
          -i "${ncflnm}" \
          -m ../graph/graph-grid/global_icosahedral_mesh_m6.nc \
          -o "${mlgridflnm}"
-      if [ ! -f ${mlgridflnm} ]; then
+      if [ ! -f "${mlgridflnm}" ]; then
          echo "Error to generate: ${mlgridflnm}. stop"
          exit 1
       fi
@@ -98,7 +100,7 @@ generate_tasks() {
          local nm=$(( month - 1 ))
          
          local day=1
-         while [ $day -le ${dayinmonth[nm]} ]
+         while [ "$day" -le "${dayinmonth[nm]}" ]
          do
             printf -v DD "%02d" $day
             local fdir=gfs.${YYYY}${MM}${DD}

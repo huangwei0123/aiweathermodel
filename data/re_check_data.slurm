@@ -11,11 +11,12 @@ set -x
 
 # Activate your custom conda environment
 EAGLEhome=/scratch5/purged/Wei.Huang/src/EAGLE
-source ${EAGLEhome}/conda/etc/profile.d/conda.sh
+# shellcheck source=/dev/null
+source "${EAGLEhome}/conda/etc/profile.d/conda.sh"
 eval "$(mamba shell hook --shell bash)"
 mamba activate anemoi
 
-cd /scratch4/NAGAPE/epic/Wei.Huang/src/starviewerweathermodel/data
+cd /scratch4/NAGAPE/epic/Wei.Huang/src/starviewerweathermodel/data || exit 1
 
 rm -rf icosahedral-grid
 
