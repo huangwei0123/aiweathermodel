@@ -60,6 +60,89 @@ def compute_coriolis_parameter(lats_deg: np.ndarray) -> np.ndarray:
     return f_norm.astype(np.float32)
 
 
+# -----------------------------------------------------------------------------
+# Static node features shared by training (datasets below) and the forecast
+# runner (scripts/run_aida_forecast.py). Keep them in one place so both sides
+# feed the model exactly the same static vector.
+# -----------------------------------------------------------------------------
+# Candidate variable names, in priority order.
+STATIC_TERRAIN_NAMES = ("h_terrain_icosahedral", "h_terrain", "elevation")
+STATIC_LSM_NAMES = ("land_sea_mask",)
+# Number of time-independent static channels returned by build_static_features;
+# channel index NUM_BASE_STATIC_FEATS (the 5th) is cos(SZA) when a time is given.
+NUM_BASE_STATIC_FEATS = 4
+
+
+def select_surface_feature(
+    arrays: dict, candidate_names, num_nodes: int, default_val: float = 0.0
+) -> np.ndarray:
+    """Return the first available per-node surface field as float32 [Nodes].
+
+    ``arrays`` maps variable names to array-likes. Multi-dimensional fields
+    use their first slice; NaN/Inf are replaced by ``default_val``. Missing
+    fields give a constant ``default_val`` array.
+    """
+    for name in candidate_names:
+        if name in arrays:
+            arr = np.asarray(arrays[name])
+            if arr.ndim > 1:
+                arr = arr[0]
+            return np.nan_to_num(
+                arr, nan=default_val, posinf=default_val, neginf=default_val
+            ).astype(np.float32)
+    return np.full((num_nodes,), default_val, dtype=np.float32)
+
+
+def normalize_lat_lon(latitudes, longitudes):
+    """NaN-clean per-node latitude/longitude, take the first slice of
+    multi-dimensional arrays, and wrap longitudes to [-180, 180]."""
+    lats = np.nan_to_num(np.asarray(latitudes), nan=0.0)
+    lons = np.nan_to_num(np.asarray(longitudes), nan=0.0)
+    if lats.ndim > 1:
+        lats = lats[0]
+    if lons.ndim > 1:
+        lons = lons[0]
+    lons = np.where(lons > 180.0, lons - 360.0, lons)
+    return lats, lons
+
+
+def build_static_features(
+    h_terrain: np.ndarray,
+    land_sea_mask: np.ndarray,
+    latitudes: np.ndarray,
+    longitudes: np.ndarray = None,
+    timestamp_unix: float = None,
+) -> np.ndarray:
+    """Build the static node-feature matrix fed to the GNN.
+
+    Channels (float32, [C, Nodes]):
+      0: elevation / 10000 m
+      1: land-sea mask
+      2: ln(z0 + 1e-5) / 5, with z0 = 0.1 m over land (lsm > 0.5), 0.0002 m over sea
+      3: normalized Coriolis parameter sin(lat)
+      4: cos(solar zenith angle) at ``timestamp_unix`` -- only if a timestamp is given
+
+    The model keeps the first ``num_static_feats`` channels (4 by default).
+    """
+    z0_map = np.where(land_sea_mask > 0.5, 0.1, 0.0002).astype(np.float32)
+    ln_z0_norm = (np.log(z0_map + 1e-5) / 5.0).astype(np.float32)
+    coriolis_f = compute_coriolis_parameter(latitudes)
+
+    static_raw = np.stack(
+        [h_terrain / 10000.0, land_sea_mask, ln_z0_norm, coriolis_f], axis=0
+    )
+    static_base = np.nan_to_num(static_raw, nan=0.0, posinf=1.0, neginf=-2.0).astype(
+        np.float32
+    )
+    if timestamp_unix is None:
+        return static_base
+
+    if longitudes is None:
+        raise ValueError("build_static_features: cos(SZA) requires longitudes")
+    cos_sza = compute_solar_zenith_angle(latitudes, longitudes, timestamp_unix)
+    return np.concatenate([static_base, cos_sza[np.newaxis, :]], axis=0)
+
+
 class LogStateZarrDataset(Dataset):
     """
     Standard Zarr Dataset Loader for Single-Step AI-DA State Ingestion.
@@ -100,55 +183,37 @@ class LogStateZarrDataset(Dataset):
         self.num_vars = len(self.var_names)
 
         if "latitude" in self.ds and "longitude" in self.ds:
-            self.latitudes = np.nan_to_num(self.ds["latitude"].values, nan=0.0)
-            self.longitudes = np.nan_to_num(self.ds["longitude"].values, nan=0.0)
+            self.latitudes, self.longitudes = normalize_lat_lon(
+                self.ds["latitude"].values, self.ds["longitude"].values
+            )
         else:
-            self.latitudes = np.linspace(-90, 90, self.num_nodes)
-            self.longitudes = np.linspace(-180, 180, self.num_nodes)
-
-        if self.latitudes.ndim > 1:
-            self.latitudes = self.latitudes[0]
-        if self.longitudes.ndim > 1:
-            self.longitudes = self.longitudes[0]
-        self.longitudes = np.where(
-            self.longitudes > 180.0, self.longitudes - 360.0, self.longitudes
-        )
+            self.latitudes, self.longitudes = normalize_lat_lon(
+                np.linspace(-90, 90, self.num_nodes),
+                np.linspace(-180, 180, self.num_nodes),
+            )
 
         # Load Static Surface Features
         self.h_terrain = self._extract_2d_surface_feature(
-            ["h_terrain_icosahedral", "h_terrain", "elevation"], default_val=0.0
+            STATIC_TERRAIN_NAMES, default_val=0.0
         )
         self.land_sea_mask = self._extract_2d_surface_feature(
-            ["land_sea_mask"], default_val=0.0
+            STATIC_LSM_NAMES, default_val=0.0
         )
 
-        # Compute Surface Roughness Length z0 (Ocean = 0.0002m, Land = 0.1m)
-        z0_map = np.where(self.land_sea_mask > 0.5, 0.1, 0.0002).astype(np.float32)
-        ln_z0_norm = (np.log(z0_map + 1e-5) / 5.0).astype(np.float32)
-
-        # Compute Coriolis Parameter f channel
-        self.coriolis_f = compute_coriolis_parameter(self.latitudes)
-
-        # Build 4-channel base static topography [Elevation, LSM, z0, Coriolis_f]
-        static_topo_raw = np.stack(
-            [self.h_terrain / 10000.0, self.land_sea_mask, ln_z0_norm, self.coriolis_f],
-            axis=0,
+        # 4-channel time-independent static features
+        # [Elevation, LSM, ln_z0, Coriolis_f] (shared with the forecast runner)
+        self.static_topo_base = build_static_features(
+            self.h_terrain, self.land_sea_mask, self.latitudes
         )
-        self.static_topo_base = np.nan_to_num(
-            static_topo_raw, nan=0.0, posinf=1.0, neginf=-2.0
-        ).astype(np.float32)
 
     def _extract_2d_surface_feature(
         self, candidate_names: list, default_val: float = 0.0
     ) -> np.ndarray:
         for name in candidate_names:
             if name in self.ds:
-                arr = self.ds[name].values
-                if arr.ndim > 1:
-                    arr = arr[0]
-                return np.nan_to_num(
-                    arr, nan=default_val, posinf=default_val, neginf=default_val
-                ).astype(np.float32)
+                return select_surface_feature(
+                    {name: self.ds[name].values}, [name], self.num_nodes, default_val
+                )
         return np.full((self.num_nodes,), default_val, dtype=np.float32)
 
     def __len__(self):
@@ -366,13 +431,13 @@ class LogState4DForecastDataset(LogStateZarrDataset):
         # Dynamic Solar Zenith Angle Compute
         time_val = self.times[t_curr_idx]
         timestamp_unix = float(np.datetime64(time_val, "s").astype(int))
-        cos_sza = compute_solar_zenith_angle(
-            self.latitudes, self.longitudes, timestamp_unix
-        )
-
-        # Concatenate 4-channel base static topo [Elevation, LSM, z0, Coriolis_f] + 1-channel cos(SZA) -> 5 channels
-        static_topo = np.concatenate(
-            [self.static_topo_base, cos_sza[np.newaxis, :]], axis=0
+        # 5 channels: [Elevation, LSM, ln_z0, Coriolis_f] + cos(SZA) at this time
+        static_topo = build_static_features(
+            self.h_terrain,
+            self.land_sea_mask,
+            self.latitudes,
+            self.longitudes,
+            timestamp_unix=timestamp_unix,
         )
 
         item = {

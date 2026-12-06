@@ -44,7 +44,8 @@ echo "[INFO] SVGHOME=${SVGHOME}"
 source "${SVGHOME}/svg.env"
 cd "${SVGHOME}/src" || exit 1
 
-gnn_chpt=checkpoints/aida_gnn_epoch_025.pt
+# Rolling checkpoint written by train_aida_surrogate.py (paths.checkpoint_path)
+gnn_chpt=checkpoints/aida_gnn.pt
 
 # X0 = initial (analysis) time of the forecast. The model input is
 # [X(X0 - 6h), X(X0)]; outputs go to output/<X0 YYYYMMDD>/t<X0 HH>z/ and
