@@ -11,19 +11,32 @@ Target is Ground Truth Analysis A_0h.
 
 import glob
 import os
-from datetime import datetime
+import warnings
+from datetime import datetime, timezone
 
 import numpy as np
 import torch
 import xarray as xr
 from torch.utils.data import Dataset
 
+_WARNED_KEYS = set()
+
+
+def _warn_once(key: str, message: str) -> None:
+    """Emit a RuntimeWarning only the first time ``key`` is seen in this process."""
+    if key in _WARNED_KEYS:
+        return
+    _WARNED_KEYS.add(key)
+    warnings.warn(message, RuntimeWarning, stacklevel=2)
+
 
 def compute_solar_zenith_angle(
     lats_deg: np.ndarray, lons_deg: np.ndarray, timestamp_unix: float
 ) -> np.ndarray:
     """Computes cosine of Solar Zenith Angle cos(SZA) in [0.0, 1.0] across mesh nodes."""
-    dt = datetime.utcfromtimestamp(timestamp_unix)
+    # Timezone-aware UTC datetime (replaces deprecated utcfromtimestamp); only
+    # day-of-year and UTC hour/minute/second are used below.
+    dt = datetime.fromtimestamp(timestamp_unix, tz=timezone.utc)
     day_of_year = dt.timetuple().tm_yday
     hour_utc = dt.hour + dt.minute / 60.0 + dt.second / 3600.0
 
@@ -217,8 +230,14 @@ class LogStateZarrDataset(Dataset):
                                     obs_dict[mask_key][ch_idx, n] = 1.0
 
                     ds_obs.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _warn_once(
+                        "obs_unified",
+                        f"[DATASET] Failed to read satellite obs file "
+                        f"'{matching_files[0]}' ({type(exc).__name__}: {exc}); "
+                        "satellite observations are skipped for affected samples. "
+                        "Further failures of this kind will not be reported.",
+                    )
 
             # 2. Conventional Observations with Vertical p -> z Interpolation
             conv_pattern = os.path.join(self.obs_dir, f"obs_conv.*{dt_str}*.nc")
@@ -267,8 +286,14 @@ class LogStateZarrDataset(Dataset):
                                 obs_dict["obs_conv_mask"][v_type, k_idx, n_idx] = 1.0
 
                     ds_conv.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _warn_once(
+                        "obs_conv",
+                        f"[DATASET] Failed to read conventional obs file "
+                        f"'{conv_files[0]}' ({type(exc).__name__}: {exc}); "
+                        "conventional observations are skipped for affected samples. "
+                        "Further failures of this kind will not be reported.",
+                    )
 
         clean_obs = {}
         for k, v in obs_dict.items():

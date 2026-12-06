@@ -9,6 +9,7 @@ cloned directly from the truth/initial NetCDF dataset structure and attributes.
 
 import argparse
 import os
+import string
 import sys
 
 import netCDF4 as nc
@@ -133,7 +134,19 @@ def load_logstate_file(filepath):
             if found_key is None:
                 raise KeyError(f"[ERROR] Missing key {aliases} in '{filepath}'")
 
-            var_data = ds.variables[found_key][:]
+            # Cast to float first so masked integer variables can hold NaN, then
+            # refuse missing values outright instead of feeding them to the model.
+            raw = np.ma.asarray(ds.variables[found_key][:])
+            if not np.issubdtype(raw.dtype, np.floating):
+                raw = raw.astype(np.float32)
+            var_data = np.ma.filled(raw, np.nan)
+            if np.isnan(var_data).any():
+                n_missing = int(np.isnan(var_data).sum())
+                raise ValueError(
+                    f"[ERROR] Variable '{found_key}' in '{filepath}' contains "
+                    f"{n_missing} missing (masked/NaN) values; refusing to run the "
+                    "forecast on incomplete initial conditions."
+                )
             if var_data.ndim == 2:
                 var_data = var_data[np.newaxis, ...]
 
@@ -249,6 +262,40 @@ def save_forecast_netcdf(output_filepath, pred_tensor, edge_index, template_file
     print(f"[FORECAST] Exported full forecast step to: '{output_filepath}'")
 
 
+def validate_output_template(template: str):
+    """Return an error message if ``template`` is not a valid output template.
+
+    The only replacement field allowed is ``lead`` (a format spec such as
+    ``{lead:03d}`` is fine), and it must appear at least once; otherwise every
+    rollout step would overwrite the same file or ``str.format`` would fail.
+    """
+    usage = "e.g. 'output/20260101/t12z/fcst.0p25.f{lead:03d}.nc'"
+    try:
+        fields = [
+            (name, conv, spec)
+            for _, name, spec, conv in string.Formatter().parse(template)
+            if name is not None
+        ]
+    except ValueError as exc:
+        return f"--output_template '{template}' is malformed ({exc}); {usage}"
+    bad = [name for name, conv, _ in fields if name != "lead" or conv is not None]
+    if bad:
+        return (
+            f"--output_template '{template}' has unsupported field(s) {bad}; "
+            f"only '{{lead}}' (optionally with a format spec) is allowed; {usage}"
+        )
+    if not fields:
+        return (
+            f"--output_template '{template}' must contain a '{{lead}}' placeholder "
+            f"so each rollout step writes its own file; {usage}"
+        )
+    try:
+        template.format(lead=6)
+    except (ValueError, TypeError, KeyError, IndexError) as exc:
+        return f"--output_template '{template}' has an invalid format spec ({exc})"
+    return None
+
+
 def run_forecast():
     parser = argparse.ArgumentParser(
         description="AIDA GNN Autoregressive Forecast Runner"
@@ -297,11 +344,14 @@ def run_forecast():
     )
 
     args = parser.parse_args()
+    template_error = validate_output_template(args.output_template)
+    if template_error:
+        parser.error(template_error)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[FORECAST] Operating on compute device: {device}")
 
     # 1. Load Topology Edge Index
-    edge_data = torch.load(args.edge_index, map_location=device)
+    edge_data = torch.load(args.edge_index, map_location=device, weights_only=True)
     if isinstance(edge_data, dict):
         edge_index = edge_data["edge_index"].to(device)
         edge_index_vert = edge_data.get("edge_index_vert", None)
@@ -313,7 +363,7 @@ def run_forecast():
 
     # 2. Build and Load GNN Model
     print(f"[FORECAST] Loading Model Checkpoint: '{args.checkpoint}'...")
-    checkpoint = torch.load(args.checkpoint, map_location=device)
+    checkpoint = torch.load(args.checkpoint, map_location=device, weights_only=True)
     state_dict = checkpoint.get("model_state_dict", checkpoint)
 
     num_layers = 8 if any("gnn_layers.4" in k for k in state_dict) else 4

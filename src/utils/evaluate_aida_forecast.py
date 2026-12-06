@@ -9,6 +9,7 @@ across levels and physical state variables.
 
 import argparse
 import os
+from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -70,7 +71,13 @@ def to_physical_units(var_name: str, val: np.ndarray) -> np.ndarray:
     return val
 
 
-def evaluate_forecast(fcst_file: str, truth_file: str, csv_out: str, plot_out: str):
+def evaluate_forecast(
+    fcst_file: str, truth_file: str, csv_out: str, plot_out: Optional[str] = None
+):
+    """Compute per-level metrics and write them to ``csv_out``.
+
+    ``plot_out`` is accepted for backward compatibility but is unused.
+    """
     if not os.path.exists(fcst_file):
         raise FileNotFoundError(f"[ERROR] Forecast file not found: '{fcst_file}'")
     if not os.path.exists(truth_file):
@@ -194,7 +201,10 @@ def main():
     parser.add_argument("-t", "--truth", required=True, help="Ground Truth NetCDF file")
     parser.add_argument("-c", "--csv", default="metrics.csv", help="Output CSV file")
     parser.add_argument(
-        "-p", "--plot", default="metrics_profile.png", help="Output profile plot file"
+        "-p",
+        "--plot",
+        default=None,
+        help="Unused (accepted for backward compatibility only); no plot is written.",
     )
 
     args = parser.parse_args()

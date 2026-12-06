@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-scripts/verify_aida_forecast.py
---------------------------------
+utils/verify_aida_forecast.py
+------------------------------
 Diagnostic and verification script for AIDA 4D Terrain-Following NetCDF Forecast Rollouts.
 Inspects structure, verifies physical variable boundaries, detects NaNs/Infs,
 and computes trajectory error growth across forecast lead times (+0h, +6h, +12h, ...).
@@ -55,7 +55,7 @@ def inspect_forecast_rollout(nc_file: str):
     print("\n[1/3] STRUCTURAL & METADATA AUDIT")
     print("-" * 110)
 
-    dims = dict(ds.dims)
+    dims = dict(ds.sizes)
     print(f"  ├─ Dimensions      : {dims}")
 
     lead_times = ds["lead_time"].values if "lead_time" in ds else np.array([])

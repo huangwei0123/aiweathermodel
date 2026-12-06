@@ -8,7 +8,7 @@ def generate_or_load_edge_index(num_nodes: int, edge_file: str = "") -> torch.Te
     """Loads existing edge connectivity or constructs a synthetic k-NN edge graph."""
     if edge_file and os.path.exists(edge_file):
         print(f"[GRAPH] Loading precomputed edge topology from '{edge_file}'...")
-        edge_index = torch.load(edge_file)
+        edge_index = torch.load(edge_file, weights_only=True)
         if isinstance(edge_index, dict) and "edge_index" in edge_index:
             edge_index = edge_index["edge_index"]
         return edge_index.to(torch.long)

@@ -10,10 +10,11 @@ Supports terrain-following 3D height coordinates, static topography conditioning
 """
 
 import argparse
+import inspect
 import os
+import re
 import sys
 import time
-import warnings
 
 import yaml
 
@@ -48,15 +49,159 @@ from models.hms import DifferentiableHMSOperator
 from models.iasi import DifferentiableIASIOperator
 from models.seviri import DifferentiableSEVIRIOperator
 
-# Suppress PyTorch AMP deprecation warnings globally
-warnings.filterwarnings("ignore", category=FutureWarning, module="torch.cuda.amp")
+# Path entries in the ``paths`` section that support ${VAR} expansion, relative
+# resolution and command-line overrides (--zarr_path, --obs_dir, ...).
+CONFIG_PATH_KEYS = ("zarr_path", "obs_dir", "edges_path", "checkpoint_path")
+
+# Config keys actually read by this script, per section (loss_weights is
+# handled separately because it is forwarded to AIDASurrogateLoss).
+KNOWN_CONFIG_KEYS = {
+    "paths": set(CONFIG_PATH_KEYS),
+    "mesh": {"num_nodes", "samples", "num_levels"},
+    "model": {"hidden_dim", "num_layers", "in_vars", "out_vars", "num_static_feats"},
+    "training": {
+        "epochs",
+        "batch_size",
+        "accum_steps",
+        "lr",
+        "weight_decay",
+        "log_interval",
+        "save_interval",
+        "log_batch_freq",
+        "resume_checkpoint",
+    },
+}
+
+# Loss-weight keys consumed directly by train_epoch() (not by AIDASurrogateLoss).
+TRAIN_LOOP_LOSS_KEYS = {"w_conv", "w_rad", "w_rad_amsua", "w_rad_iasi"}
+
+# Radiance weights for sensors whose operators exist but whose loss term is not
+# implemented in train_epoch(); a non-zero weight here has no effect.
+UNIMPLEMENTED_SENSOR_WEIGHTS = (
+    "w_rad_hms",
+    "w_rad_atms",
+    "w_rad_cris",
+    "w_rad_seviri",
+    "w_rad_gsrasr",
+    "w_rad_gsrcsr",
+    "w_rad_ahicsr",
+)
 
 
-def load_config(config_path: str) -> dict:
+def _resolve_config_path(value, key: str, base_dir: str) -> str:
+    """Expand ${VAR}/~ in a config path and resolve it against ``base_dir``.
+
+    Raises ValueError if an environment variable referenced by the path is unset
+    (or the path expands to an empty string).
+    """
+    raw = str(value)
+    if key in CONFIG_PATH_KEYS:
+        remedy = f"or override it on the command line with --{key}"
+    else:
+        remedy = f"or edit '{key}' in the config"
+    missing = [
+        name for name in re.findall(r"\$\{?(\w+)\}?", raw) if not os.environ.get(name)
+    ]
+    if missing:
+        raise ValueError(
+            f"[ERROR] Config path '{key}: {raw}' references unset or empty environment "
+            f"variable(s) {', '.join(missing)}. Export them (e.g. via svg.env / "
+            f"svg.local.env) {remedy}."
+        )
+    expanded = os.path.expanduser(os.path.expandvars(raw))
+    if "$" in expanded or not expanded.strip():
+        raise ValueError(
+            f"[ERROR] Config path '{key}: {raw}' could not be fully expanded "
+            f"(got '{expanded}'); {remedy}."
+        )
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(base_dir, expanded)
+    return os.path.normpath(expanded)
+
+
+def load_config(config_path: str, overrides: dict = None) -> dict:
+    """Load the YAML config and resolve its paths.
+
+    - ``${VAR}`` references in ``paths.*`` and ``training.resume_checkpoint`` are
+      expanded from the environment; an unset variable is a hard error.
+    - Relative config paths are resolved against ``src/`` (the parent directory
+      of the config file's directory), independent of the current directory.
+    - ``overrides`` (from the command line) replace ``paths.*`` entries; they
+      are resolved against the current working directory.
+    """
     if not os.path.exists(config_path):
         raise FileNotFoundError(f"[ERROR] Config file not found at: '{config_path}'")
     with open(config_path) as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(config_path)))
+    overrides = overrides or {}
+
+    paths = cfg.setdefault("paths", {}) or {}
+    cfg["paths"] = paths
+    for key in CONFIG_PATH_KEYS:
+        if overrides.get(key):
+            paths[key] = os.path.abspath(os.path.expanduser(overrides[key]))
+        elif paths.get(key):
+            paths[key] = _resolve_config_path(paths[key], key, base_dir)
+
+    train_cfg = cfg.get("training") or {}
+    if train_cfg.get("resume_checkpoint"):
+        train_cfg["resume_checkpoint"] = _resolve_config_path(
+            train_cfg["resume_checkpoint"], "resume_checkpoint", base_dir
+        )
+
+    return cfg
+
+
+def warn_config_issues(cfg: dict) -> None:
+    """Print warnings for config entries that have no effect on training."""
+    for section in cfg:
+        if section not in KNOWN_CONFIG_KEYS and section != "loss_weights":
+            print(
+                f"[WARNING] Config section '{section}' is ignored by this script.",
+                flush=True,
+            )
+
+    for section, known in KNOWN_CONFIG_KEYS.items():
+        ignored = sorted(set(cfg.get(section) or {}) - known)
+        if section == "model" and "num_levels" in ignored:
+            print(
+                "[WARNING] Config key 'model.num_levels' is ignored; the number of "
+                "levels is read from 'mesh.num_levels' (default 32).",
+                flush=True,
+            )
+            ignored.remove("num_levels")
+        if ignored:
+            print(
+                f"[WARNING] Ignored config keys in '{section}': {', '.join(ignored)}",
+                flush=True,
+            )
+
+    loss_cfg = cfg.get("loss_weights") or {}
+    loss_params = set(inspect.signature(AIDASurrogateLoss.__init__).parameters)
+    loss_params -= {"self", "kwargs", "num_levels"}
+    for key in UNIMPLEMENTED_SENSOR_WEIGHTS:
+        weight = loss_cfg.get(key, 0.0)
+        if weight:
+            print(
+                f"[WARNING] loss_weights.{key}={weight} has no effect: no radiance "
+                "loss is implemented for this sensor.",
+                flush=True,
+            )
+    ignored_loss = sorted(
+        k
+        for k in loss_cfg
+        if k not in loss_params
+        and k not in TRAIN_LOOP_LOSS_KEYS
+        and k not in UNIMPLEMENTED_SENSOR_WEIGHTS
+    )
+    if ignored_loss:
+        print(
+            "[WARNING] Ignored config keys in 'loss_weights' (not used by "
+            f"AIDASurrogateLoss or the training loop): {', '.join(ignored_loss)}",
+            flush=True,
+        )
 
 
 def save_checkpoint(filepath: str, model, optimizer, epoch: int, cfg: dict, criterion):
@@ -548,7 +693,7 @@ def train_model(cfg: dict):
     resume_ckpt = train_cfg.get("resume_checkpoint", checkpoint_path)
     if resume_ckpt and os.path.exists(resume_ckpt):
         print(f"[TRAIN] Resuming training from checkpoint: '{resume_ckpt}'", flush=True)
-        ckpt_data = torch.load(resume_ckpt, map_location=device)
+        ckpt_data = torch.load(resume_ckpt, map_location=device, weights_only=True)
         model.load_state_dict(ckpt_data["model_state_dict"])
         if "optimizer_state_dict" in ckpt_data:
             optimizer.load_state_dict(ckpt_data["optimizer_state_dict"])
@@ -628,8 +773,17 @@ def main():
         default="configs/config.yaml",
         help="Path to YAML config",
     )
+    for key in CONFIG_PATH_KEYS:
+        parser.add_argument(
+            f"--{key}",
+            type=str,
+            default=None,
+            help=f"Override paths.{key} from the config (relative to the current directory)",
+        )
     args = parser.parse_args()
-    cfg = load_config(args.config)
+    overrides = {key: getattr(args, key) for key in CONFIG_PATH_KEYS}
+    cfg = load_config(args.config, overrides=overrides)
+    warn_config_issues(cfg)
     train_model(cfg)
 
 
