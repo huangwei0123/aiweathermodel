@@ -2,11 +2,13 @@
 """
 models/dataset.py
 -----------------
-Dataset Loaders for AIDA GNN AI-Data Assimilation Model Training.
-Ingests Background prior state B_0h, conventional/satellite observations O_0h with masks M_0h,
-3D terrain-following geometric height profiles h_3d (M6 eta coordinate),
-and 5-channel static topography features (Elevation, LSM, Roughness z0, cos_SZA, Coriolis_f).
-Target is Ground Truth Analysis A_0h.
+Dataset Loaders for AIDA GNN Surrogate Forecast Training.
+Each sample is a 6 h forecast pair matching scripts/run_aida_forecast.py:
+input_trajectory = [X(t-6h), X(t)] (14 channels) -> target_state = X(t+6h),
+optionally plus target_12h = X(t+12h) for 2-step push-forward rollout training.
+Also provides conventional/satellite observations valid at the target time,
+3D terrain-following geometric height profiles h_3d (M6 eta coordinate), and
+static node features (Elevation, LSM, Roughness z0, Coriolis_f, cos_SZA).
 """
 
 import glob
@@ -17,7 +19,11 @@ from datetime import datetime, timezone
 import numpy as np
 import torch
 import xarray as xr
+from scipy.spatial import cKDTree
 from torch.utils.data import Dataset
+
+# Forecast step of the training pairs and of the forecast rollout (hours).
+FORECAST_STEP_HOURS = 6
 
 _WARNED_KEYS = set()
 
@@ -28,6 +34,19 @@ def _warn_once(key: str, message: str) -> None:
         return
     _WARNED_KEYS.add(key)
     warnings.warn(message, RuntimeWarning, stacklevel=2)
+
+
+def latlon_to_xyz(lat_deg, lon_deg) -> np.ndarray:
+    """Unit-sphere Cartesian coordinates [n, 3] for latitudes/longitudes in degrees.
+
+    Works for longitudes in either [0, 360) or [-180, 180].
+    """
+    lat = np.radians(np.asarray(lat_deg, dtype=np.float64).ravel())
+    lon = np.radians(np.asarray(lon_deg, dtype=np.float64).ravel())
+    cos_lat = np.cos(lat)
+    return np.stack(
+        [cos_lat * np.cos(lon), cos_lat * np.sin(lon), np.sin(lat)], axis=-1
+    )
 
 
 def compute_solar_zenith_angle(
@@ -145,9 +164,11 @@ def build_static_features(
 
 class LogStateZarrDataset(Dataset):
     """
-    Standard Zarr Dataset Loader for Single-Step AI-DA State Ingestion.
-    Loads background B_0h and target analysis A_0h along with 3D terrain heights (h_3d),
-    5 static topography features [Elevation, LSM, z0, cos_SZA, Coriolis_f], and observation containers.
+    Base Zarr loader for the log-state icosahedral dataset.
+    Provides per-time state loading (``_load_state``), 3D terrain heights
+    (``_load_h3d``), static topography features [Elevation, LSM, z0, Coriolis_f]
+    (+ cos_SZA per time), and observation containers mapped to the nearest mesh
+    node by great-circle distance.
     """
 
     def __init__(self, zarr_path: str, obs_dir: str = None):
@@ -186,11 +207,22 @@ class LogStateZarrDataset(Dataset):
             self.latitudes, self.longitudes = normalize_lat_lon(
                 self.ds["latitude"].values, self.ds["longitude"].values
             )
+            self.has_node_coords = True
         else:
             self.latitudes, self.longitudes = normalize_lat_lon(
                 np.linspace(-90, 90, self.num_nodes),
                 np.linspace(-180, 180, self.num_nodes),
             )
+            self.has_node_coords = False
+            _warn_once(
+                "no_node_coords",
+                f"[DATASET] '{zarr_path}' has no latitude/longitude variables; using "
+                "placeholder node coordinates. Observation-to-node mapping, Coriolis "
+                "and cos(SZA) features are meaningless for this dataset.",
+            )
+
+        # Great-circle nearest-node lookup for observation mapping
+        self._node_tree = cKDTree(latlon_to_xyz(self.latitudes, self.longitudes))
 
         # Load Static Surface Features
         self.h_terrain = self._extract_2d_surface_feature(
@@ -218,6 +250,53 @@ class LogStateZarrDataset(Dataset):
 
     def __len__(self):
         return self.num_samples
+
+    def _nearest_nodes(self, lats, lons):
+        """Map observation locations to the nearest mesh node (great circle).
+
+        Returns ``(finite, node_idx)``: a boolean mask of observations with
+        finite lat/lon, and the nearest node index for each of those.
+        """
+        lats = np.asarray(lats, dtype=np.float64).ravel()
+        lons = np.asarray(lons, dtype=np.float64).ravel()
+        finite = np.isfinite(lats) & np.isfinite(lons)
+        if not np.any(finite):
+            return finite, np.zeros(0, dtype=np.int64)
+        _, node_idx = self._node_tree.query(latlon_to_xyz(lats[finite], lons[finite]))
+        return finite, np.asarray(node_idx, dtype=np.int64)
+
+    def _load_state(self, t_idx: int) -> np.ndarray:
+        """Log-state [7, Levels, Nodes] (float32, NaN/Inf cleaned) at time index t_idx."""
+        state = np.stack(
+            [self.ds[v].isel(time=t_idx).values for v in self.var_names], axis=0
+        )
+        return np.nan_to_num(state, nan=0.0, posinf=5.0, neginf=-5.0).astype(np.float32)
+
+    def _load_h3d(self, t_idx: int) -> np.ndarray:
+        """Geometric heights h_3d [Levels, Nodes] (m) at time index t_idx."""
+        # M6 Terrain-Following Geometric Heights Compute: h = Hmax - eta*(Hmax - Hterrain)
+        if "h_icosahedral" in self.ds:
+            h_3d = self.ds["h_icosahedral"].isel(time=t_idx).values
+        elif "eta" in self.ds:
+            eta_vals = self.ds["eta"].values
+            Hmax = 20000.0
+            h_terrain_val = (
+                self.ds["h_terrain_icosahedral"].isel(time=t_idx).values
+                if "h_terrain_icosahedral" in self.ds
+                else self.h_terrain
+            )
+            if h_terrain_val.ndim > 1:
+                h_terrain_val = h_terrain_val[0]
+            h_3d = Hmax - eta_vals[:, np.newaxis] * (
+                Hmax - h_terrain_val[np.newaxis, :]
+            )
+        else:
+            baseline_h = np.linspace(2, 20000, self.num_levels, dtype=np.float32)
+            h_3d = np.repeat(baseline_h[:, np.newaxis], self.num_nodes, axis=1)
+
+        return np.nan_to_num(h_3d, nan=0.0, posinf=20000.0, neginf=0.0).astype(
+            np.float32
+        )
 
     def _load_observations_for_time(
         self, time_val, h_3d_profile: np.ndarray, p_3d_profile: np.ndarray
@@ -264,12 +343,15 @@ class LogStateZarrDataset(Dataset):
                     vals = np.nan_to_num(ds_obs["observation_value"].values, nan=0.0)
                     sensors = ds_obs["sensor"].values
                     channels = ds_obs["channel"].values
-                    lons = ds_obs["longitude"].values
 
-                    node_idx = ((lons + 180.0) / 360.0 * (self.num_nodes - 1)).astype(
-                        int
+                    # Nearest mesh node by great-circle distance; observations
+                    # without a finite location are dropped
+                    finite, node_idx = self._nearest_nodes(
+                        ds_obs["latitude"].values, ds_obs["longitude"].values
                     )
-                    node_idx = np.clip(node_idx, 0, self.num_nodes - 1)
+                    vals = vals[finite]
+                    sensors = sensors[finite]
+                    channels = channels[finite]
 
                     sensor_specs = [
                         ("amsua", 15, "obs_amsua_tb", "obs_amsua_mask", 1),
@@ -311,17 +393,20 @@ class LogStateZarrDataset(Dataset):
             if conv_files:
                 try:
                     ds_conv = xr.open_dataset(conv_files[0])
-                    c_lons = ds_conv["longitude"].values
                     c_pressures = ds_conv["pressure"].values
                     c_var_types = ds_conv["variable_type"].values
                     c_obs_vals = np.nan_to_num(
                         ds_conv["observation_value"].values, nan=0.0
                     )
 
-                    c_node_idx = (
-                        (c_lons + 180.0) / 360.0 * (self.num_nodes - 1)
-                    ).astype(int)
-                    c_node_idx = np.clip(c_node_idx, 0, self.num_nodes - 1)
+                    # Nearest mesh node by great-circle distance; observations
+                    # without a finite location are dropped
+                    c_finite, c_node_idx = self._nearest_nodes(
+                        ds_conv["latitude"].values, ds_conv["longitude"].values
+                    )
+                    c_pressures = c_pressures[c_finite]
+                    c_var_types = c_var_types[c_finite]
+                    c_obs_vals = c_obs_vals[c_finite]
 
                     if np.nanmean(c_pressures) < 2000.0:
                         c_pressures = c_pressures * 100.0
@@ -370,69 +455,71 @@ class LogStateZarrDataset(Dataset):
 
 class LogState4DForecastDataset(LogStateZarrDataset):
     """
-    4D AI-Data Assimilation Dataset Loader.
-    Provides Background B_0h, Observations O_0h + Masks M_0h, 3D terrain-following heights h_3d,
-    and Target Ground Truth Analysis A_0h at time 0h.
+    6 h forecast-pair dataset, consistent with scripts/run_aida_forecast.py.
+
+    Sample for valid index t (consecutive Zarr times 6 h apart):
+      input_trajectory [14, L, N] = [X(t-6h), X(t)]
+      target_state     [7, L, N]  = X(t+6h)
+      valid_mask, h_3d and observations at t+6h (the target time)
+      static_topo [5, N]: static features + cos(SZA) at t (time of X(t))
+    With rollout_steps == 2 additionally:
+      target_12h = X(t+12h), valid_mask_12h and h_3d_12h at t+12h,
+      static_topo_12h (cos SZA at t+6h)
+
+    Times whose window crosses a gap (spacing != 6 h) are skipped.
     """
 
-    def __init__(self, zarr_path: str, obs_dir: str = None):
+    def __init__(self, zarr_path: str, obs_dir: str = None, rollout_steps: int = 1):
         super().__init__(zarr_path=zarr_path, obs_dir=obs_dir)
+        rollout_steps = int(rollout_steps)
+        if rollout_steps not in (1, 2):
+            raise ValueError(
+                f"[ERROR] rollout_steps must be 1 or 2; got {rollout_steps}."
+            )
+        self.rollout_steps = rollout_steps
+
+        times = np.asarray(self.times).astype("datetime64[s]")
+        num_times = len(times)
+        gaps = np.diff(times)
+        if np.any(gaps <= np.timedelta64(0, "s")):
+            raise ValueError(
+                f"[ERROR] Zarr times in '{zarr_path}' are not strictly increasing; "
+                "sort/deduplicate the time axis before training."
+            )
+        self._times_s = times
+
+        step = np.timedelta64(FORECAST_STEP_HOURS, "h")
+        self.valid_indices = [
+            i
+            for i in range(1, num_times - rollout_steps)
+            if np.all(gaps[i - 1 : i + rollout_steps] == step)
+        ]
+        num_candidates = max(num_times - 1 - rollout_steps, 0)
+        if not self.valid_indices:
+            raise ValueError(
+                f"[ERROR] '{zarr_path}' has no window of {rollout_steps + 2} "
+                f"consecutive times spaced {FORECAST_STEP_HOURS} h apart "
+                f"({num_times} times); cannot build forecast training pairs."
+            )
+        print(
+            f"[DATASET] Forecast pairs ({FORECAST_STEP_HOURS} h step, "
+            f"rollout_steps={rollout_steps}): kept {len(self.valid_indices)}, "
+            f"skipped {num_candidates - len(self.valid_indices)} across time gaps "
+            f"(of {num_times} times).",
+            flush=True,
+        )
 
     def __len__(self):
-        return self.num_samples
+        return len(self.valid_indices)
 
-    def __getitem__(self, idx: int) -> dict:
-        t_curr_idx = idx
+    def _valid_mask(self, t_idx: int) -> np.ndarray:
+        raw = self.ds[self.var_names[0]].isel(time=t_idx).values
+        return np.asarray(~np.isnan(raw), dtype=bool)
 
-        # Background state B_0h [7, 32, Nodes]
-        b_zero = np.stack(
-            [self.ds[v].isel(time=t_curr_idx).values for v in self.var_names], axis=0
-        )
-        b_zero = np.nan_to_num(b_zero, nan=0.0, posinf=5.0, neginf=-5.0).astype(
-            np.float32
-        )
-
-        # Target Analysis A_0h [7, 32, Nodes]
-        target_a0 = b_zero.copy()
-
-        valid_mask_np = ~np.isnan(
-            self.ds[self.var_names[0]].isel(time=t_curr_idx).values
-        )
-        valid_mask_np = np.nan_to_num(valid_mask_np, nan=False).astype(bool)
-
-        # M6 Terrain-Following Geometric Heights Compute: h = Hmax - eta*(Hmax - Hterrain)
-        if "h_icosahedral" in self.ds:
-            h_3d = self.ds["h_icosahedral"].isel(time=t_curr_idx).values
-        elif "eta" in self.ds:
-            eta_vals = self.ds["eta"].values
-            Hmax = 20000.0
-            h_terrain_val = (
-                self.ds["h_terrain_icosahedral"].isel(time=t_curr_idx).values
-                if "h_terrain_icosahedral" in self.ds
-                else self.h_terrain
-            )
-            if h_terrain_val.ndim > 1:
-                h_terrain_val = h_terrain_val[0]
-            h_3d = Hmax - eta_vals[:, np.newaxis] * (
-                Hmax - h_terrain_val[np.newaxis, :]
-            )
-        else:
-            baseline_h = np.linspace(2, 20000, self.num_levels, dtype=np.float32)
-            h_3d = np.repeat(baseline_h[:, np.newaxis], self.num_nodes, axis=1)
-
-        h_3d = np.nan_to_num(h_3d, nan=0.0, posinf=20000.0, neginf=0.0).astype(
-            np.float32
-        )
-
-        # Extract 3D pressure profile p_3d (Pa)
-        ln_p_3d = self.ds[self.var_names[6]].isel(time=t_curr_idx).values
-        p_3d_pa = np.exp(np.nan_to_num(ln_p_3d, nan=10.0))
-
-        # Dynamic Solar Zenith Angle Compute
-        time_val = self.times[t_curr_idx]
-        timestamp_unix = float(np.datetime64(time_val, "s").astype(int))
+    def _static_topo(self, t_idx: int) -> np.ndarray:
+        timestamp_unix = float(self._times_s[t_idx].astype(np.int64))
         # 5 channels: [Elevation, LSM, ln_z0, Coriolis_f] + cos(SZA) at this time
-        static_topo = build_static_features(
+        return build_static_features(
             self.h_terrain,
             self.land_sea_mask,
             self.latitudes,
@@ -440,33 +527,65 @@ class LogState4DForecastDataset(LogStateZarrDataset):
             timestamp_unix=timestamp_unix,
         )
 
+    def __getitem__(self, idx: int) -> dict:
+        t = self.valid_indices[idx]
+
+        # [X(t-6h), X(t)] -> X(t+6h), as in the forecast rollout
+        input_trajectory = np.concatenate(
+            [self._load_state(t - 1), self._load_state(t)], axis=0
+        )
+        target_state = self._load_state(t + 1)
+        h_3d = self._load_h3d(t + 1)
+
+        # 3D pressure profile p_3d (Pa) at the target time
+        ln_p_3d = self.ds[self.var_names[6]].isel(time=t + 1).values
+        p_3d_pa = np.exp(np.nan_to_num(ln_p_3d, nan=10.0))
+
         item = {
-            "background_0h": torch.from_numpy(b_zero),  # [7, 32, Nodes]
-            "target_analysis_0h": torch.from_numpy(target_a0),  # [7, 32, Nodes]
-            "valid_mask": torch.from_numpy(valid_mask_np),  # [32, Nodes]
-            "h_3d": torch.from_numpy(h_3d),  # [32, Nodes]
-            "static_topo": torch.from_numpy(static_topo),  # [Static_Feats=5, Nodes]
+            "input_trajectory": torch.from_numpy(input_trajectory),  # [14, L, N]
+            "target_state": torch.from_numpy(target_state),  # [7, L, N]
+            "valid_mask": torch.from_numpy(self._valid_mask(t + 1)),  # [L, N]
+            "h_3d": torch.from_numpy(h_3d),  # [L, N]
+            # cos(SZA) at the time of X(t), the latest state in the input
+            "static_topo": torch.from_numpy(self._static_topo(t)),  # [5, N]
         }
 
-        # Ingest satellite and conventional observations
+        if self.rollout_steps == 2:
+            item["target_12h"] = torch.from_numpy(self._load_state(t + 2))
+            item["valid_mask_12h"] = torch.from_numpy(self._valid_mask(t + 2))
+            item["h_3d_12h"] = torch.from_numpy(self._load_h3d(t + 2))
+            item["static_topo_12h"] = torch.from_numpy(self._static_topo(t + 1))
+
+        # Satellite and conventional observations valid at the target time
         item.update(
             self._load_observations_for_time(
-                self.times[t_curr_idx], h_3d_profile=h_3d, p_3d_profile=p_3d_pa
+                self.times[t + 1], h_3d_profile=h_3d, p_3d_profile=p_3d_pa
             )
         )
         return item
 
 
 class SyntheticAIDAStateDataset(Dataset):
-    """Synthetic Dataset Generator for Dry Testing."""
+    """Synthetic Dataset Generator for Dry Testing (random data, same keys as
+    LogState4DForecastDataset)."""
 
     def __init__(
-        self, num_samples: int = 100, num_nodes: int = 40962, num_levels: int = 32
+        self,
+        num_samples: int = 100,
+        num_nodes: int = 40962,
+        num_levels: int = 32,
+        rollout_steps: int = 1,
     ):
         super().__init__()
+        rollout_steps = int(rollout_steps)
+        if rollout_steps not in (1, 2):
+            raise ValueError(
+                f"[ERROR] rollout_steps must be 1 or 2; got {rollout_steps}."
+            )
         self.num_samples = num_samples
         self.num_nodes = num_nodes
         self.num_levels = num_levels
+        self.rollout_steps = rollout_steps
 
         self.data_x = np.random.randn(num_samples, 7, num_levels, num_nodes).astype(
             np.float32
@@ -483,46 +602,77 @@ class SyntheticAIDAStateDataset(Dataset):
         return self.num_samples
 
     def __getitem__(self, idx):
-        return {
-            "background_0h": torch.from_numpy(self.data_x[idx]),
-            "target_analysis_0h": torch.from_numpy(self.data_y[idx]),
+        # Per-sample noise is drawn on the fly to avoid storing extra full copies
+        rng = np.random.default_rng(idx)
+        x_t = self.data_x[idx]
+        x_prev = x_t + 0.05 * rng.standard_normal(x_t.shape).astype(np.float32)
+        item = {
+            "input_trajectory": torch.from_numpy(
+                np.concatenate([x_prev, x_t], axis=0)
+            ),  # [14, L, N]
+            "target_state": torch.from_numpy(self.data_y[idx]),
             "valid_mask": torch.ones(
                 (self.num_levels, self.num_nodes), dtype=torch.bool
             ),
             "h_3d": torch.from_numpy(self.h_3d),
             "static_topo": torch.from_numpy(self.static_topo),
-            "obs_conv_val": torch.randn(
-                7, self.num_levels, self.num_nodes, dtype=torch.float32
-            ),
-            "obs_conv_mask": torch.ones(
-                7, self.num_levels, self.num_nodes, dtype=torch.float32
-            ),
-            "obs_amsua_tb": torch.full(
-                (15, self.num_nodes), 240.0, dtype=torch.float32
-            ),
-            "obs_amsua_mask": torch.ones((15, self.num_nodes), dtype=torch.float32),
-            "obs_iasi_tb": torch.full((30, self.num_nodes), 240.0, dtype=torch.float32),
-            "obs_iasi_mask": torch.ones((30, self.num_nodes), dtype=torch.float32),
-            "obs_hms_tb": torch.full((12, self.num_nodes), 240.0, dtype=torch.float32),
-            "obs_hms_mask": torch.ones((12, self.num_nodes), dtype=torch.float32),
-            "obs_atms_tb": torch.full((22, self.num_nodes), 240.0, dtype=torch.float32),
-            "obs_atms_mask": torch.ones((22, self.num_nodes), dtype=torch.float32),
-            "obs_cris_tb": torch.full((30, self.num_nodes), 240.0, dtype=torch.float32),
-            "obs_cris_mask": torch.ones((30, self.num_nodes), dtype=torch.float32),
-            "obs_seviri_tb": torch.full(
-                (8, self.num_nodes), 240.0, dtype=torch.float32
-            ),
-            "obs_seviri_mask": torch.ones((8, self.num_nodes), dtype=torch.float32),
-            "obs_gsrasr_tb": torch.full(
-                (10, self.num_nodes), 240.0, dtype=torch.float32
-            ),
-            "obs_gsrasr_mask": torch.ones((10, self.num_nodes), dtype=torch.float32),
-            "obs_gsrcsr_tb": torch.full(
-                (7, self.num_nodes), 240.0, dtype=torch.float32
-            ),
-            "obs_gsrcsr_mask": torch.ones((7, self.num_nodes), dtype=torch.float32),
-            "obs_ahicsr_tb": torch.full(
-                (9, self.num_nodes), 240.0, dtype=torch.float32
-            ),
-            "obs_ahicsr_mask": torch.ones((9, self.num_nodes), dtype=torch.float32),
         }
+        if self.rollout_steps == 2:
+            y = self.data_y[idx]
+            item["target_12h"] = torch.from_numpy(
+                y + 0.05 * rng.standard_normal(y.shape).astype(np.float32)
+            )
+            item["valid_mask_12h"] = torch.ones(
+                (self.num_levels, self.num_nodes), dtype=torch.bool
+            )
+            item["h_3d_12h"] = torch.from_numpy(self.h_3d)
+            item["static_topo_12h"] = torch.from_numpy(self.static_topo)
+        item.update(
+            {
+                "obs_conv_val": torch.randn(
+                    7, self.num_levels, self.num_nodes, dtype=torch.float32
+                ),
+                "obs_conv_mask": torch.ones(
+                    7, self.num_levels, self.num_nodes, dtype=torch.float32
+                ),
+                "obs_amsua_tb": torch.full(
+                    (15, self.num_nodes), 240.0, dtype=torch.float32
+                ),
+                "obs_amsua_mask": torch.ones((15, self.num_nodes), dtype=torch.float32),
+                "obs_iasi_tb": torch.full(
+                    (30, self.num_nodes), 240.0, dtype=torch.float32
+                ),
+                "obs_iasi_mask": torch.ones((30, self.num_nodes), dtype=torch.float32),
+                "obs_hms_tb": torch.full(
+                    (12, self.num_nodes), 240.0, dtype=torch.float32
+                ),
+                "obs_hms_mask": torch.ones((12, self.num_nodes), dtype=torch.float32),
+                "obs_atms_tb": torch.full(
+                    (22, self.num_nodes), 240.0, dtype=torch.float32
+                ),
+                "obs_atms_mask": torch.ones((22, self.num_nodes), dtype=torch.float32),
+                "obs_cris_tb": torch.full(
+                    (30, self.num_nodes), 240.0, dtype=torch.float32
+                ),
+                "obs_cris_mask": torch.ones((30, self.num_nodes), dtype=torch.float32),
+                "obs_seviri_tb": torch.full(
+                    (8, self.num_nodes), 240.0, dtype=torch.float32
+                ),
+                "obs_seviri_mask": torch.ones((8, self.num_nodes), dtype=torch.float32),
+                "obs_gsrasr_tb": torch.full(
+                    (10, self.num_nodes), 240.0, dtype=torch.float32
+                ),
+                "obs_gsrasr_mask": torch.ones(
+                    (10, self.num_nodes), dtype=torch.float32
+                ),
+                "obs_gsrcsr_tb": torch.full(
+                    (7, self.num_nodes), 240.0, dtype=torch.float32
+                ),
+                "obs_gsrcsr_mask": torch.ones((7, self.num_nodes), dtype=torch.float32),
+                "obs_ahicsr_tb": torch.full(
+                    (9, self.num_nodes), 240.0, dtype=torch.float32
+                ),
+                "obs_ahicsr_mask": torch.ones((9, self.num_nodes), dtype=torch.float32),
+            }
+        )
+        return item

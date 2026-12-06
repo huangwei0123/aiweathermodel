@@ -6,7 +6,15 @@ AIDA GNN Surrogate Model Training Script for Icosahedral Atmospheric Grids.
 Supports terrain-following 3D height coordinates, static topography conditioning,
 4D observation-guided forecast dataset ingestion, conditional satellite operator execution
 (AMSU-A & IASI), 3D directional message passing, progress output flushing, and
-2-Step Push-Forward Autoregressive Rollout Training.
+optional 2-Step Push-Forward Autoregressive Rollout Training.
+
+Samples are 6 h forecast pairs [X(t-6h), X(t)] -> X(t+6h) from the Zarr store
+(windows crossing a time gap are skipped); dataset.rollout_steps: 2 adds the
+t+12h push-forward loss. model.num_levels is authoritative (mesh.num_levels is
+a legacy alias). A missing Zarr store is an error unless --synthetic is given
+(random-data dry run, writes *_synthetic.pt, never resumes). Checkpoints carry
+format_version; resuming from a checkpoint without format_version >= 2 is
+refused.
 """
 
 import argparse
@@ -30,6 +38,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from models import (
+    CHECKPOINT_FORMAT_VERSION,
     AIDASurrogateLoss,
     IcosahedralGNNSurrogate,
     LogState4DForecastDataset,
@@ -38,6 +47,8 @@ from models import (
     build_icosahedral_differential_operators,
     generate_or_load_edge_index,
     generate_vertical_edge_index,
+    resolve_num_levels,
+    validate_pentagon_latitudes,
 )
 from models.ahicsr import DifferentiableAHICSROperator
 from models.amsua import DifferentiableAMSUAOperator
@@ -57,8 +68,17 @@ CONFIG_PATH_KEYS = ("zarr_path", "obs_dir", "edges_path", "checkpoint_path")
 # handled separately because it is forwarded to AIDASurrogateLoss).
 KNOWN_CONFIG_KEYS = {
     "paths": set(CONFIG_PATH_KEYS),
+    # mesh.num_levels is a legacy alias of model.num_levels (see resolve_num_levels)
     "mesh": {"num_nodes", "samples", "num_levels"},
-    "model": {"hidden_dim", "num_layers", "in_vars", "out_vars", "num_static_feats"},
+    "model": {
+        "hidden_dim",
+        "num_layers",
+        "num_levels",
+        "in_vars",
+        "out_vars",
+        "num_static_feats",
+    },
+    "dataset": {"rollout_steps"},
     "training": {
         "epochs",
         "batch_size",
@@ -165,13 +185,6 @@ def warn_config_issues(cfg: dict) -> None:
 
     for section, known in KNOWN_CONFIG_KEYS.items():
         ignored = sorted(set(cfg.get(section) or {}) - known)
-        if section == "model" and "num_levels" in ignored:
-            print(
-                "[WARNING] Config key 'model.num_levels' is ignored; the number of "
-                "levels is read from 'mesh.num_levels' (default 32).",
-                flush=True,
-            )
-            ignored.remove("num_levels")
         if ignored:
             print(
                 f"[WARNING] Ignored config keys in '{section}': {', '.join(ignored)}",
@@ -220,6 +233,7 @@ def save_checkpoint(filepath: str, model, optimizer, epoch: int, cfg: dict, crit
 
     torch.save(
         {
+            "format_version": CHECKPOINT_FORMAT_VERSION,
             "epoch": epoch,
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
@@ -298,14 +312,23 @@ def train_epoch(
             valid_mask = batch_data.get("valid_mask", None)
             if valid_mask is not None:
                 valid_mask = valid_mask.to(device)
+            valid_mask_12h = batch_data.get("valid_mask_12h", None)
+            if valid_mask_12h is not None:
+                valid_mask_12h = valid_mask_12h.to(device)
 
             static_topo = batch_data.get("static_topo", None)
             if static_topo is not None:
                 static_topo = static_topo.to(device)
+            static_topo_12h = batch_data.get("static_topo_12h", None)
+            if static_topo_12h is not None:
+                static_topo_12h = static_topo_12h.to(device)
 
             h_3d = batch_data.get("h_3d", None)
             if h_3d is not None:
                 h_3d = h_3d.to(device)
+            h_3d_12h = batch_data.get("h_3d_12h", None)
+            if h_3d_12h is not None:
+                h_3d_12h = h_3d_12h.to(device)
 
             # Observations Extraction
             obs_amsua_tb = batch_data.get("obs_amsua_tb", None)
@@ -321,14 +344,32 @@ def train_epoch(
             y_batch = batch_data[1].to(device)
             y_batch_12h = None
             valid_mask, static_topo, h_3d = None, None, None
+            valid_mask_12h, static_topo_12h, h_3d_12h = None, None, None
             obs_amsua_tb, obs_amsua_mask = None, None
             obs_iasi_tb, obs_iasi_mask = None, None
             obs_conv_val, obs_conv_mask = None, None
 
         x_batch = torch.nan_to_num(x_batch, nan=0.0, posinf=10.0, neginf=-10.0)
         y_batch = torch.nan_to_num(y_batch, nan=0.0, posinf=10.0, neginf=-10.0)
+        if y_batch_12h is not None:
+            y_batch_12h = torch.nan_to_num(
+                y_batch_12h, nan=0.0, posinf=10.0, neginf=-10.0
+            )
         if static_topo is not None:
             static_topo = torch.nan_to_num(static_topo, nan=0.0, posinf=1.0, neginf=0.0)
+        if static_topo_12h is not None:
+            static_topo_12h = torch.nan_to_num(
+                static_topo_12h, nan=0.0, posinf=1.0, neginf=0.0
+            )
+
+        # Fail fast: the model must see the same [X(t-6h), X(t)] input as the
+        # forecast rollout, never a duplicated single state.
+        if batch_idx == 0 and x_batch.shape[1] != model.in_vars:
+            raise ValueError(
+                f"[ERROR] Training input has {x_batch.shape[1]} channels but the "
+                f"model expects in_vars={model.in_vars} ([X(t-6h), X(t)]). Check the "
+                "dataset ('input_trajectory') and model.in_vars."
+            )
 
         # ---------------------------------------------------------------------
         # ROLLOUT STEP 1: Predict t+6h state from initial x_batch
@@ -357,12 +398,20 @@ def train_epoch(
         # ROLLOUT STEP 2: Predict t+12h state from predicted t+6h state
         # ---------------------------------------------------------------------
         if y_batch_12h is not None:
-            pred_in_12h = torch.cat([pred, pred], dim=1) if pred.shape[1] == 7 else pred
+            # Shift the window exactly like the forecast rollout:
+            # [X(t), X_pred(t+6h)] -> X(t+12h)
+            out_vars = pred.shape[1]
+            pred_in_12h = torch.cat(
+                [x_batch[:, out_vars : 2 * out_vars, :, :], pred], dim=1
+            )
+            static_topo_step2 = (
+                static_topo_12h if static_topo_12h is not None else static_topo
+            )
             pred_12h = model(
                 pred_in_12h,
                 edge_index,
                 edge_index_vert=edge_index_vert,
-                static_topo=static_topo,
+                static_topo=static_topo_step2,
             )
             pred_12h = torch.nan_to_num(pred_12h, nan=0.0, posinf=10.0, neginf=-10.0)
 
@@ -372,23 +421,15 @@ def train_epoch(
                 edge_index=edge_index,
                 edge_index_vert=edge_index_vert,
                 graph_mesh_ops=graph_mesh_ops,
-                valid_mask=valid_mask,
-                h_3d=h_3d,
-                static_topo=static_topo,
+                valid_mask=valid_mask_12h if valid_mask_12h is not None else valid_mask,
+                h_3d=h_3d_12h if h_3d_12h is not None else h_3d,
+                static_topo=static_topo_step2,
             )
             total_loss += rollout_discount * loss_12h
 
-        # Satellite Forward Operators
-        std_t = getattr(criterion, "std_ln_t", 1.0)
-        mu_t = getattr(criterion, "mu_ln_t", 0.0)
-        std_p = getattr(criterion, "std_ln_p", 1.0)
-        mu_p = getattr(criterion, "mu_ln_p", 0.0)
-
-        ln_T_phys = pred[:, 0, :, :] * std_t + mu_t
-        ln_p_phys = pred[:, 6, :, :] * std_p + mu_p
-
-        t_k = torch.clamp(torch.exp(ln_T_phys), min=180.0, max=330.0)
-        p_hpa = torch.clamp(torch.exp(ln_p_phys) / 100.0, min=0.01, max=1050.0)
+        # Satellite Forward Operators: the state is already ln(T [K]) / ln(P [Pa])
+        t_k = torch.clamp(torch.exp(pred[:, 0, :, :]), min=180.0, max=330.0)
+        p_hpa = torch.clamp(torch.exp(pred[:, 6, :, :]) / 100.0, min=0.01, max=1050.0)
         p_pa = p_hpa * 100.0
 
         op_kwargs = {"h_3d": h_3d} if h_3d is not None else {}
@@ -512,7 +553,15 @@ def train_epoch(
     return epoch_losses
 
 
-def train_model(cfg: dict):
+def train_model(
+    cfg: dict, synthetic: bool = False, checkpoint_path_overridden: bool = False
+):
+    """Train the surrogate.
+
+    ``synthetic`` trains on random data (dry run); checkpoints then go to
+    ``<checkpoint_path>_synthetic<ext>`` unless ``checkpoint_path_overridden``
+    (an explicit --checkpoint_path), and training never resumes.
+    """
     paths = cfg["paths"]
     mesh_cfg = cfg["mesh"]
     model_cfg = cfg["model"]
@@ -531,8 +580,21 @@ def train_model(cfg: dict):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[TRAIN] Operating on compute device: {device}", flush=True)
 
-    zarr_path = paths["zarr_path"]
-    if zarr_path and os.path.exists(zarr_path):
+    # model.num_levels is authoritative (mesh.num_levels is a legacy alias)
+    num_levels = resolve_num_levels(cfg)
+    rollout_steps = int((cfg.get("dataset") or {}).get("rollout_steps", 1))
+    print(
+        f"[TRAIN] Vertical levels: {num_levels} | Rollout steps: {rollout_steps}",
+        flush=True,
+    )
+
+    zarr_path = paths.get("zarr_path")
+    if not synthetic:
+        if not zarr_path or not os.path.exists(zarr_path):
+            raise FileNotFoundError(
+                f"[ERROR] Zarr dataset '{zarr_path}' not found; pass --synthetic for "
+                "a dry run on random data."
+            )
         print(f"[TRAIN] Loading Zarr dataset store from: '{zarr_path}'...", flush=True)
         obs_dir = paths.get("obs_dir", None)
         if obs_dir and os.path.exists(obs_dir):
@@ -540,31 +602,42 @@ def train_model(cfg: dict):
                 f"[TRAIN] Loading observation directory from: '{obs_dir}'...",
                 flush=True,
             )
-            dataset = LogState4DForecastDataset(zarr_path=zarr_path, obs_dir=obs_dir)
         else:
-            dataset = LogState4DForecastDataset(zarr_path=zarr_path)
+            obs_dir = None
+        dataset = LogState4DForecastDataset(
+            zarr_path=zarr_path, obs_dir=obs_dir, rollout_steps=rollout_steps
+        )
+        if dataset.num_levels != num_levels:
+            raise ValueError(
+                f"[ERROR] Zarr dataset has {dataset.num_levels} levels but the config "
+                f"sets num_levels={num_levels} (model.num_levels / mesh.num_levels)."
+            )
         num_nodes = dataset.num_nodes
-        lat_deg = (
-            torch.tensor(dataset.latitudes, dtype=torch.float32)
-            if hasattr(dataset, "latitudes")
-            else torch.linspace(-90, 90, num_nodes)
-        )
-        lon_deg = (
-            torch.tensor(dataset.longitudes, dtype=torch.float32)
-            if hasattr(dataset, "longitudes")
-            else torch.linspace(-180, 180, num_nodes)
-        )
+        if dataset.has_node_coords:
+            # Pentagon handling is index-based (nodes 0-11); make sure it is valid
+            validate_pentagon_latitudes(dataset.latitudes)
+        else:
+            print(
+                "[WARNING] Zarr dataset has no node latitudes; skipped the check that "
+                "nodes 0-11 are the 12 icosahedron pentagons.",
+                flush=True,
+            )
+        lat_deg = torch.tensor(dataset.latitudes, dtype=torch.float32)
+        lon_deg = torch.tensor(dataset.longitudes, dtype=torch.float32)
     else:
         print(
-            "[TRAIN] Zarr path not found. Initializing Synthetic Dataset generator...",
+            "\n" + "!" * 80 + "\n"
+            "[WARNING] --synthetic: training on RANDOM data (dry run). The resulting "
+            "checkpoint is NOT a usable weather model.\n" + "!" * 80 + "\n",
             flush=True,
         )
+        num_nodes = mesh_cfg.get("num_nodes", 40962)
         dataset = SyntheticAIDAStateDataset(
-            num_samples=mesh_cfg["samples"],
-            num_nodes=mesh_cfg["num_nodes"],
-            num_levels=mesh_cfg["num_levels"],
+            num_samples=mesh_cfg.get("samples", 100),
+            num_nodes=num_nodes,
+            num_levels=num_levels,
+            rollout_steps=rollout_steps,
         )
-        num_nodes = mesh_cfg["num_nodes"]
         lat_deg = torch.linspace(-90, 90, num_nodes)
         lon_deg = torch.linspace(-180, 180, num_nodes)
 
@@ -572,8 +645,6 @@ def train_model(cfg: dict):
     print(
         f"[TRAIN] DataLoader created with {len(dataloader)} total batches.", flush=True
     )
-
-    num_levels = mesh_cfg.get("num_levels", 32)
 
     print(
         "[GRAPH] Setting up mesh connectivity edge indices (Horizontal & Vertical)...",
@@ -675,6 +746,13 @@ def train_model(cfg: dict):
     )
 
     checkpoint_path = paths["checkpoint_path"]
+    if synthetic and not checkpoint_path_overridden:
+        base_name, ext = os.path.splitext(checkpoint_path)
+        checkpoint_path = f"{base_name}_synthetic{ext}"
+        print(
+            f"[TRAIN] --synthetic: checkpoints are written to '{checkpoint_path}'.",
+            flush=True,
+        )
     save_interval = train_cfg.get("save_interval", 5)
     epochs = train_cfg["epochs"]
     log_interval = train_cfg.get("log_interval", 1)
@@ -691,10 +769,41 @@ def train_model(cfg: dict):
 
     start_epoch = 1
     resume_ckpt = train_cfg.get("resume_checkpoint", checkpoint_path)
+    if synthetic:
+        if resume_ckpt and os.path.exists(resume_ckpt):
+            print(
+                f"[TRAIN] --synthetic: not resuming from '{resume_ckpt}'.", flush=True
+            )
+        resume_ckpt = None
     if resume_ckpt and os.path.exists(resume_ckpt):
         print(f"[TRAIN] Resuming training from checkpoint: '{resume_ckpt}'", flush=True)
         ckpt_data = torch.load(resume_ckpt, map_location=device, weights_only=True)
-        model.load_state_dict(ckpt_data["model_state_dict"])
+        ckpt_version = (
+            ckpt_data.get("format_version") if isinstance(ckpt_data, dict) else None
+        )
+        if ckpt_version is None or int(ckpt_version) < CHECKPOINT_FORMAT_VERSION:
+            raise RuntimeError(
+                f"[ERROR] Checkpoint '{resume_ckpt}' has format_version="
+                f"{ckpt_version} (< {CHECKPOINT_FORMAT_VERSION}): it was trained "
+                "before the Phase 3 numerics fixes (forecast pairs, loss units, "
+                "pentagon handling) and cannot be resumed. Remove "
+                "training.resume_checkpoint from the config, or move the file away "
+                "if it is the default paths.checkpoint_path, to start fresh."
+            )
+        state_dict = dict(ckpt_data["model_state_dict"])
+        # Pentagon-filter buffers are derived from the graph and rebuilt on the
+        # first forward pass; checkpoints saved before they became
+        # non-persistent still contain them, so drop them here.
+        derived_keys = [k for k in state_dict if k.startswith("pentagon_filter.")]
+        for key in derived_keys:
+            state_dict.pop(key)
+        if derived_keys:
+            print(
+                f"[TRAIN] Ignoring derived checkpoint buffer(s) {derived_keys} "
+                "(rebuilt from the graph).",
+                flush=True,
+            )
+        model.load_state_dict(state_dict)
         if "optimizer_state_dict" in ckpt_data:
             optimizer.load_state_dict(ckpt_data["optimizer_state_dict"])
         start_epoch = ckpt_data.get("epoch", 0) + 1
@@ -780,11 +889,25 @@ def main():
             default=None,
             help=f"Override paths.{key} from the config (relative to the current directory)",
         )
+    parser.add_argument(
+        "--synthetic",
+        action="store_true",
+        help=(
+            "Dry run on random data instead of the Zarr dataset; checkpoints go to "
+            "<name>_synthetic.pt next to paths.checkpoint_path (e.g. "
+            "aida_gnn_synthetic.pt) unless --checkpoint_path is given, and training "
+            "never resumes"
+        ),
+    )
     args = parser.parse_args()
     overrides = {key: getattr(args, key) for key in CONFIG_PATH_KEYS}
     cfg = load_config(args.config, overrides=overrides)
     warn_config_issues(cfg)
-    train_model(cfg)
+    train_model(
+        cfg,
+        synthetic=args.synthetic,
+        checkpoint_path_overridden=bool(args.checkpoint_path),
+    )
 
 
 if __name__ == "__main__":

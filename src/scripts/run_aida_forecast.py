@@ -26,6 +26,8 @@ import torch
 # Ensure src directory is in path
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from models.config_utils import CHECKPOINT_FORMAT_VERSION, resolve_num_levels
+from models.dataset import FORECAST_STEP_HOURS as STEP_HOURS
 from models.dataset import (
     NUM_BASE_STATIC_FEATS,
     STATIC_LSM_NAMES,
@@ -35,9 +37,11 @@ from models.dataset import (
     select_surface_feature,
 )
 from models.gnn import IcosahedralGNNSurrogate
-from models.graph import generate_vertical_edge_index
-
-STEP_HOURS = 6
+from models.graph import (
+    generate_vertical_edge_index,
+    pentagon_indices,
+    validate_pentagon_latitudes,
+)
 
 # Fallback model hyper-parameters, used only for checkpoints without a saved
 # training config (the values of the original hardcoded forecast setup).
@@ -71,8 +75,8 @@ def remove_pentagon_artifacts(field_3d, edge_index, num_nodes=40962, passes=2):
     base_mask = (src_raw < num_nodes) & (dst_raw < num_nodes)
     src, dst = src_raw[base_mask], dst_raw[base_mask]
 
-    deg = np.bincount(dst, minlength=num_nodes)
-    pent_idx = np.where(deg == 5)[0]  # Exactly 12 pentagon nodes
+    # The 12 pentagon nodes are 0-11 by mesh construction (see models.graph)
+    pent_idx = pentagon_indices(num_nodes).numpy()
 
     field_clean = (
         field_3d.copy() if isinstance(field_3d, np.ndarray) else field_3d.clone()
@@ -111,35 +115,6 @@ def remove_pentagon_artifacts(field_3d, edge_index, num_nodes=40962, passes=2):
                 field_clean[:, p_node] = np.mean(field_clean[:, nbrs1], axis=-1)
             else:
                 field_clean[:, p_node] = torch.mean(field_clean[:, nbrs1], dim=-1)
-
-    return field_clean
-
-
-def remove_pentagon_artifacts_1hop(field_3d, edge_index, num_nodes=40962):
-    """
-    Applies 1-hop ring smoothing strictly to the 12 pentagonal nodes on a physical 3D field [Levels, Nodes].
-    """
-    src_raw, dst_raw = edge_index[0].cpu().numpy(), edge_index[1].cpu().numpy()
-    base_mask = (src_raw < num_nodes) & (dst_raw < num_nodes)
-    src, dst = src_raw[base_mask], dst_raw[base_mask]
-
-    deg = np.bincount(dst, minlength=num_nodes)
-    pent_idx = np.where(deg == 5)[0]  # Exactly 12 nodes
-
-    field_clean = (
-        field_3d.copy() if isinstance(field_3d, np.ndarray) else field_3d.clone()
-    )
-
-    for p_node in pent_idx:
-        neighbors = src[dst == p_node]
-        if len(neighbors) == 0:
-            neighbors = dst[src == p_node]
-        neighbors = np.unique(neighbors)[:5]
-
-        if isinstance(field_clean, np.ndarray):
-            field_clean[:, p_node] = np.mean(field_clean[:, neighbors], axis=-1)
-        else:
-            field_clean[:, p_node] = torch.mean(field_clean[:, neighbors], dim=-1)
 
     return field_clean
 
@@ -340,7 +315,15 @@ def build_model_from_checkpoint(checkpoint, device):
     )
     cfg = checkpoint.get("config") if is_dict else None
     model_cfg = (cfg or {}).get("model") or {}
-    mesh_cfg = (cfg or {}).get("mesh") or {}
+
+    format_version = checkpoint.get("format_version") if is_dict else None
+    if format_version is None or int(format_version) < CHECKPOINT_FORMAT_VERSION:
+        print(
+            f"[WARNING] Checkpoint format_version={format_version} "
+            f"(< {CHECKPOINT_FORMAT_VERSION}): the model was trained before the "
+            "Phase 3 numerics fixes (forecast pairs, loss units, pentagon handling); "
+            "its forecasts may be inconsistent with the current pipeline."
+        )
 
     kwargs = dict(DEFAULT_MODEL_KWARGS)
     if model_cfg:
@@ -353,8 +336,9 @@ def build_model_from_checkpoint(checkpoint, device):
         ):
             if key in model_cfg:
                 kwargs[key] = int(model_cfg[key])
-        # Match training exactly: levels come from mesh.num_levels (default 32).
-        kwargs["num_levels"] = int(mesh_cfg.get("num_levels", 32))
+        # Match training exactly: model.num_levels is authoritative,
+        # mesh.num_levels a legacy alias (default 32).
+        kwargs["num_levels"] = resolve_num_levels(cfg)
         print(f"[FORECAST] Model hyper-parameters from checkpoint config: {kwargs}")
     else:
         kwargs["num_layers"] = 8 if any("gnn_layers.4" in k for k in state_dict) else 4
@@ -541,8 +525,13 @@ def save_forecast_netcdf(
     pred_data = pred_tensor.detach().squeeze(0).cpu().numpy().copy()  # [7, L, N]
 
     # 1. Pentagon 1-hop ring smoothing directly on natural log predictions
-    pred_data[0] = remove_pentagon_artifacts(pred_data[0], edge_index)  # ln(T)
-    pred_data[6] = remove_pentagon_artifacts(pred_data[6], edge_index)  # ln(P_Pa)
+    num_nodes = pred_data.shape[-1]
+    pred_data[0] = remove_pentagon_artifacts(
+        pred_data[0], edge_index, num_nodes=num_nodes
+    )  # ln(T)
+    pred_data[6] = remove_pentagon_artifacts(
+        pred_data[6], edge_index, num_nodes=num_nodes
+    )  # ln(P_Pa)
 
     with (
         nc.Dataset(template_filepath, "r") as src,
@@ -750,6 +739,8 @@ def run_forecast():
             f"{tuple(x_0h.shape)}"
         )
     num_nodes = x_0h.shape[-1]
+    # Pentagon handling is index-based (nodes 0-11); make sure the mesh agrees
+    validate_pentagon_latitudes(static_inputs["latitudes"])
     if x_0h.shape[1] != out_vars or x_0h.shape[2] != num_levels:
         raise ValueError(
             f"[ERROR] Initial state shape {tuple(x_0h.shape)} does not match the "

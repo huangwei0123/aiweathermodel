@@ -1,6 +1,8 @@
 # ==============================================================================
 # AIDA GNN Surrogate Model & Data Assimilation Configuration
 # Configured for Terrain-Following 4D Trajectory Training
+# model.num_levels is authoritative for the number of vertical levels
+# (mesh.num_levels is accepted as a legacy alias; both set and different = error).
 # ==============================================================================
 
 paths:
@@ -29,6 +31,13 @@ model:
                        # (the dataset also emits cos_sza as a 5th channel; the model keeps
                        # only the first num_static_feats channels)
 
+dataset:
+  # Training samples are 6 h forecast pairs [X(t-6h), X(t)] -> X(t+6h), exactly
+  # as in the forecast rollout; windows that cross a gap in the Zarr time axis
+  # are skipped. rollout_steps: 2 adds a t+12h push-forward loss (the model is
+  # fed [X(t), X_pred(t+6h)]), at roughly 2x the activation memory.
+  rollout_steps: 1
+
 training:
   epochs: 30
   batch_size: 1        # Batch size per GPU (lowered to fit memory)
@@ -42,7 +51,11 @@ training:
   # resume_checkpoint: "checkpoints/aida_gnn.pt"
   # resume_checkpoint: saved_checkpoints/aida_gnn_epoch_015.pt
   # resume_checkpoint: saved_checkpoints/aida_gnn_2026Aug31_epoch_020.pt
-  resume_checkpoint: checkpoints/aida_gnn_epoch_025.pt
+  # Checkpoints trained before the Phase 3 numerics fixes (no format_version)
+  # cannot be resumed; start fresh. Without resume_checkpoint, training resumes
+  # from paths.checkpoint_path if that file exists, so move an old
+  # checkpoints/aida_gnn.pt away before the first retraining run.
+  # resume_checkpoint: checkpoints/aida_gnn_epoch_025.pt
 
 loss_weights:
   # Base Reconstruction & Physical Regularization
